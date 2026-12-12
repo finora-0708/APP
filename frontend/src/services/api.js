@@ -43,3 +43,5 @@ export const saveChannels = (body) =>
   api.post("/automation/channels", body).then((r) => r.data);
 
 export default api;
+export const getBatchStatus = () =>
+  api.get("/automation/batch-status").then((r) => r.data);

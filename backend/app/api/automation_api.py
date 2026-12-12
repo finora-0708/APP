@@ -29,6 +29,7 @@ def _cm():
 class RunBatchBody(BaseModel):
     source_channel_id: int | None = None
     processing_channel_id: int | None = None
+    storage_channel_id: int | None = None
     final_channel_id: int | None = None
     limit: int = 20
 
@@ -36,40 +37,72 @@ class RunBatchBody(BaseModel):
 class ChannelSelectBody(BaseModel):
     source_channel_id: int = Field(..., description="Telegram channel/group id for source")
     processing_channel_id: int = Field(..., description="Processing channel id")
+    storage_channel_id: int = Field(..., description="Storage channel id (downloaded videos)")
     final_channel_id: int = Field(..., description="Final media channel id")
     source_title: str | None = None
     processing_title: str | None = None
+    storage_title: str | None = None
     final_title: str | None = None
     source_username: str | None = None
     processing_username: str | None = None
+    storage_username: str | None = None
     final_username: str | None = None
+
+
+_batch_state: Dict[str, Any] = {"running": False, "last": None}
+
+
+async def _run_batch_inline(src, proc, stor, fin, limit):
+    from app.automation.pipeline import AutomationPipeline
+    from app.core.database import AsyncSessionLocal
+
+    _batch_state.update(running=True, last=None)
+    try:
+        async with AsyncSessionLocal() as session:
+            result = await AutomationPipeline().run_batch(session, src, proc, stor, fin, limit=limit)
+            await session.commit()
+        try:
+            from app.database_sync import DatabaseSyncService
+
+            if get_settings().github_token:
+                async with AsyncSessionLocal() as session:
+                    await DatabaseSyncService().sync_now(session, reason="batch_done")
+                    await session.commit()
+                result["github_sync"] = "ok"
+        except Exception as e:  # noqa: BLE001
+            logger.error("github_sync_after_batch_failed", error=str(e))
+            result["github_sync"] = f"failed: {e}"
+        _batch_state["last"] = result
+    except Exception as e:  # noqa: BLE001
+        logger.error("batch_failed", error=str(e))
+        _batch_state["last"] = {"error": str(e)}
+    finally:
+        _batch_state["running"] = False
+
+
+@router.get("/batch-status")
+async def batch_status():
+    return _batch_state
 
 
 @router.post("/run-batch")
 async def run_batch(body: RunBatchBody, db: AsyncSession = Depends(get_db)):
+    import asyncio
+
     settings = get_settings()
-    # Prefer DB-configured channels
-    src, proc, fin = body.source_channel_id, body.processing_channel_id, body.final_channel_id
-    if not all([src, proc, fin]):
-        result = await db.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))  # noqa: E712
-        by_type = {c.channel_type: c for c in result.scalars().all()}
-        src = src or (by_type.get("source").telegram_id if by_type.get("source") else settings.source_channel_id)
-        proc = proc or (
-            by_type.get("processing").telegram_id if by_type.get("processing") else settings.processing_channel_id
-        )
-        fin = fin or (by_type.get("final").telegram_id if by_type.get("final") else settings.final_channel_id)
-
-    if not all([src, proc, fin]):
-        raise HTTPException(400, "Select Source, Processing and Final channels first")
-
-    try:
-        from app.tasks.jobs import run_automation_batch
-
-        task = run_automation_batch.delay(int(src), int(proc), int(fin), body.limit)
-        return {"task_id": task.id, "status": "queued"}
-    except Exception as e:
-        # Celery/Redis may not be up – run inline fallback note
-        raise HTTPException(503, f"Worker unavailable: {e}")
+    result = await db.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))  # noqa: E712
+    by_type = {c.channel_type: c.telegram_id for c in result.scalars().all()}
+    src = body.source_channel_id or by_type.get("source") or settings.source_channel_id
+    proc = body.processing_channel_id or by_type.get("processing") or settings.processing_channel_id
+    stor = body.storage_channel_id or by_type.get("storage")
+    fin = body.final_channel_id or by_type.get("final") or settings.final_channel_id
+    if not all([src, proc, stor, fin]):
+        raise HTTPException(400, "Select Source, Processing, Storage and Final channels first")
+    if _batch_state["running"]:
+        raise HTTPException(409, "A batch is already running")
+    # Runs inside this service (no separate worker / Redis needed)
+    asyncio.create_task(_run_batch_inline(int(src), int(proc), int(stor), int(fin), body.limit))
+    return {"status": "started"}
 
 
 @router.get("/channels")
@@ -77,7 +110,7 @@ async def get_configured_channels(db: AsyncSession = Depends(get_db)):
     """Currently saved Source / Processing / Final channels."""
     result = await db.execute(select(TelegramChannel))
     rows = list(result.scalars().all())
-    out: Dict[str, Any] = {"source": None, "processing": None, "final": None}
+    out: Dict[str, Any] = {"source": None, "processing": None, "storage": None, "final": None}
     for c in rows:
         out[c.channel_type] = {
             "telegram_id": c.telegram_id,
@@ -137,6 +170,7 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
     mapping = [
         ("source", body.source_channel_id, body.source_title, body.source_username),
         ("processing", body.processing_channel_id, body.processing_title, body.processing_username),
+        ("storage", body.storage_channel_id, body.storage_title, body.storage_username),
         ("final", body.final_channel_id, body.final_title, body.final_username),
     ]
 
@@ -158,5 +192,6 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
         "ok": True,
         "source": body.source_channel_id,
         "processing": body.processing_channel_id,
+        "storage": body.storage_channel_id,
         "final": body.final_channel_id,
     }

@@ -27,7 +27,20 @@ async def lifespan(app: FastAPI):
     # Ensure temp media dir exists
     import os
     os.makedirs(settings.temp_media_dir, exist_ok=True)
+    delivery_app = None
+    try:
+        from app.telegram.delivery_bot import start_in_background
+
+        delivery_app = await start_in_background()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("delivery_bot_start_failed", error=str(exc))
     yield
+    try:
+        from app.telegram.delivery_bot import stop_background
+
+        await stop_background(delivery_app)
+    except Exception:  # noqa: BLE001
+        pass
     logger.info("shutting_down_application")
 
 

@@ -4,6 +4,7 @@ import {
   getDialogs,
   saveChannels,
   runAutomationBatch,
+  getBatchStatus,
 } from "../services/api";
 
 function ChannelSelect({ label, value, onChange, dialogs, loading }) {
@@ -35,6 +36,7 @@ export default function Automation() {
   const [dialogs, setDialogs] = useState([]);
   const [source, setSource] = useState("");
   const [processing, setProcessing] = useState("");
+  const [storage, setStorage] = useState("");
   const [finalCh, setFinalCh] = useState("");
   const [limit, setLimit] = useState(20);
   const [msg, setMsg] = useState("");
@@ -47,6 +49,7 @@ export default function Automation() {
         if (c.source?.telegram_id) setSource(String(c.source.telegram_id));
         if (c.processing?.telegram_id)
           setProcessing(String(c.processing.telegram_id));
+        if (c.storage?.telegram_id) setStorage(String(c.storage.telegram_id));
         if (c.final?.telegram_id) setFinalCh(String(c.final.telegram_id));
       })
       .catch(() => {});
@@ -72,23 +75,27 @@ export default function Automation() {
   const findMeta = (id) => dialogs.find((d) => String(d.id) === String(id));
 
   const onSave = async () => {
-    if (!source || !processing || !finalCh) {
-      setMsg("Select all three channels");
+    if (!source || !processing || !storage || !finalCh) {
+      setMsg("Select all four channels");
       return;
     }
     const s = findMeta(source);
     const p = findMeta(processing);
+    const st = findMeta(storage);
     const f = findMeta(finalCh);
     try {
       await saveChannels({
         source_channel_id: Number(source),
         processing_channel_id: Number(processing),
+        storage_channel_id: Number(storage),
         final_channel_id: Number(finalCh),
         source_title: s?.title,
         processing_title: p?.title,
+        storage_title: st?.title,
         final_title: f?.title,
         source_username: s?.username,
         processing_username: p?.username,
+        storage_username: st?.username,
         final_username: f?.username,
       });
       setMsg("Channels saved");
@@ -101,7 +108,14 @@ export default function Automation() {
   const run = async () => {
     try {
       const r = await runAutomationBatch(Number(limit));
-      setMsg(`Queued task ${r.task_id}`);
+      setMsg("Batch started… status neeche update hoga");
+      const t = setInterval(async () => {
+        const st = await getBatchStatus().catch(() => null);
+        if (st && !st.running) {
+          clearInterval(t);
+          setMsg("Batch finished: " + JSON.stringify(st.last));
+        }
+      }, 4000);
     } catch (e) {
       setMsg(e.response?.data?.detail || e.message);
     }
@@ -114,7 +128,7 @@ export default function Automation() {
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
         <p className="text-sm text-slate-400">
           Connected Telegram account se channels load karo, phir{" "}
-          <strong className="text-slate-200">Source → Processing → Final</strong>{" "}
+          <strong className="text-slate-200">Source → Processing → Storage → Final</strong>{" "}
           select karke Save karo.
         </p>
         <button
@@ -140,7 +154,14 @@ export default function Automation() {
           loading={loadingDialogs}
         />
         <ChannelSelect
-          label="3. Final media channel"
+          label="3. Storage channel (downloaded videos)"
+          value={storage}
+          onChange={setStorage}
+          dialogs={dialogs}
+          loading={loadingDialogs}
+        />
+        <ChannelSelect
+          label="4. Final channel (image + new link)"
           value={finalCh}
           onChange={setFinalCh}
           dialogs={dialogs}
@@ -168,6 +189,12 @@ export default function Automation() {
             Processing:{" "}
             {configured.processing
               ? `${configured.processing.title || ""} (${configured.processing.telegram_id})`
+              : "—"}
+          </p>
+          <p>
+            Storage:{" "}
+            {configured.storage
+              ? `${configured.storage.title || ""} (${configured.storage.telegram_id})`
               : "—"}
           </p>
           <p>
