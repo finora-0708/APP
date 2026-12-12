@@ -1,7 +1,73 @@
-node_modules/
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+env.bak/
+venv.bak/
+*.egg-info/
 dist/
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-ios/App/Pods/
+build/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+*.session
+*.session-journal
+secrets/
+credentials/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+frontend/dist/
+frontend/build/
+.npm
+*.log
+npm-debug.log*
+
+# Media & Temp
+temp/
+tmp/
+media_temp/
+*.tmp
+downloads/
+
+# Database (plaintext - never commit)
+*.db
+*.sqlite
+*.sqlite3
+database/*.db
+database/*.sqlite*
+
+# Encrypted files are allowed, but never plaintext dumps
+!database/*.enc
+
+# Railway / Docker
+.railway/
+docker-compose.override.yml
+
+# Logs
+logs/
+*.log

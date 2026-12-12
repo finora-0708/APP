@@ -1,0 +1,1 @@
+"""Three-channel automation pipeline."""

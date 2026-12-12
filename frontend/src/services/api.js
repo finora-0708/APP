@@ -1,0 +1,41 @@
+import axios from "axios";
+
+const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL || "/api/v1",
+  headers: { "Content-Type": "application/json" },
+});
+
+export const getStats = () => api.get("/admin/stats").then((r) => r.data);
+export const getTelegramStatus = () =>
+  api.get("/telegram/status").then((r) => r.data);
+export const startLogin = (phone) =>
+  api.post("/telegram/login/start", { phone }).then((r) => r.data);
+export const submitOtp = (phone, code) =>
+  api.post("/telegram/login/otp", { phone, code }).then((r) => r.data);
+export const submit2fa = (phone, password) =>
+  api.post("/telegram/login/2fa", { phone, password }).then((r) => r.data);
+export const disconnectTelegram = () =>
+  api.post("/telegram/disconnect").then((r) => r.data);
+export const getPlans = () => api.get("/billing/plans").then((r) => r.data);
+export const getPendingPayments = () =>
+  api.get("/billing/payments/pending").then((r) => r.data);
+export const approvePayment = (id, adminTelegramId, notes) =>
+  api
+    .post(`/billing/payments/${id}/approve`, {
+      admin_telegram_id: adminTelegramId,
+      notes,
+    })
+    .then((r) => r.data);
+export const rejectPayment = (id, adminTelegramId, notes) =>
+  api
+    .post(`/billing/payments/${id}/reject`, {
+      admin_telegram_id: adminTelegramId,
+      notes,
+    })
+    .then((r) => r.data);
+export const runAutomationBatch = (limit = 20) =>
+  api.post("/automation/run-batch", { limit }).then((r) => r.data);
+export const getChannels = () =>
+  api.get("/automation/channels").then((r) => r.data);
+
+export default api;
