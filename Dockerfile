@@ -19,7 +19,7 @@ COPY backend/run_delivery_bot.py ./run_delivery_bot.py
 COPY backend/run_admin_bot.py ./run_admin_bot.py
 
 # Non-root user
-RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+RUN useradd -m -u 1000 appuser && mkdir -p /app/data && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8000
