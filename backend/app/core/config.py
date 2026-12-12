@@ -70,6 +70,9 @@ class Settings(BaseSettings):
 
     # Subscription / Free usage
     default_free_executions: int = 3
+    referral_reward_credits: int = 3
+    upi_id: str = ""
+    upi_payee_name: str = ""
     subscription_check_interval_minutes: int = 15
 
     # Backup
