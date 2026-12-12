@@ -17,7 +17,13 @@ from app.telegram import TelegramClientManager
 
 logger = get_logger(__name__)
 router = APIRouter()
-client_manager = TelegramClientManager()
+_client_manager = None
+
+def _cm():
+    global _client_manager
+    if _client_manager is None:
+        _client_manager = TelegramClientManager()
+    return _client_manager
 
 
 class RunBatchBody(BaseModel):
@@ -89,7 +95,7 @@ async def list_account_dialogs(db: AsyncSession = Depends(get_db)):
     Used in admin UI to pick Source, Processing, Final channels.
     """
     try:
-        client = await client_manager.ensure_connected(db)
+        client = await _cm().ensure_connected(db)
     except Exception as e:
         raise HTTPException(
             400,
