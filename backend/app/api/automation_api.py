@@ -225,3 +225,19 @@ async def check_storage(db: AsyncSession = Depends(get_db)):
         }
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "reason": f"Bot cannot access Storage channel: {e}. Add the bot as ADMIN there."}
+
+
+@router.post("/make-bot-admin")
+async def make_bot_admin(db: AsyncSession = Depends(get_db)):
+    """Make the delivery bot admin in Processing, Storage and Final (not Source)."""
+    from app.automation.pipeline import AutomationPipeline
+
+    rows = (await db.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))).scalars().all()  # noqa: E712
+    ids = [c.telegram_id for c in rows if c.channel_type in ("processing", "storage", "final")]
+    if not ids:
+        raise HTTPException(400, "Select and save channels first")
+    try:
+        client = await _cm().ensure_connected(db)
+    except Exception as e:
+        raise HTTPException(400, f"Telegram account not connected: {e}")
+    return await AutomationPipeline().ensure_bot_admin(client, ids)
