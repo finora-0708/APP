@@ -18,7 +18,7 @@ logger = get_logger(__name__)
 settings = get_settings()
 
 # Configurable defaults (can be moved to AutomationSettings later)
-FREE_EXECUTIONS_PER_REFERRAL = 1
+FREE_EXECUTIONS_PER_REFERRAL = settings.referral_reward_credits  # 3 credits per referral
 
 
 class ReferralService:
@@ -63,8 +63,15 @@ class ReferralService:
         )
         session.add(ref)
         new_user.referred_by_id = referrer.id
+        # Wallet credit is given immediately when the invited user joins
+        referrer.free_executions_remaining += FREE_EXECUTIONS_PER_REFERRAL
+        ref.status = "rewarded"
+        ref.reward_type = "free_executions"
+        ref.reward_value = FREE_EXECUTIONS_PER_REFERRAL
+        ref.rewarded_at = datetime.now(timezone.utc)
         await session.flush()
-        logger.info("referral_registered", referrer=referrer.id, referred=new_user.id)
+        logger.info("referral_rewarded", referrer=referrer.id, referred=new_user.id,
+                    credits=FREE_EXECUTIONS_PER_REFERRAL)
         return ref
 
     async def reward_eligible(
