@@ -184,6 +184,36 @@ class AutomationPipeline:
                 logger.error("ensure_bot_admin_failed", channel=cid, error=str(exc))
         return result
 
+    async def _get_cover(self, client: TelegramClient, message: Message, job_dir: Path) -> Optional[str]:
+        """Best image for a source post: photo, image document, or the video's thumbnail."""
+        try:
+            media = message.media
+            if isinstance(media, MessageMediaPhoto):
+                return await client.download_media(message, file=str(job_dir / "cover"))
+            if isinstance(media, MessageMediaDocument):
+                doc = media.document
+                mime = getattr(doc, "mime_type", "") or ""
+                if mime.startswith("image/"):
+                    return await client.download_media(message, file=str(job_dir / "cover"))
+                if getattr(doc, "thumbs", None):
+                    return await client.download_media(message, file=str(job_dir / "cover_thumb"), thumb=-1)
+            web = getattr(media, "webpage", None)
+            if web is not None and getattr(web, "photo", None):
+                return await client.download_media(web.photo, file=str(job_dir / "cover"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
+        return None
+
+    @staticmethod
+    def _fit_caption(body: str, link_line: str, limit: int = 1000) -> str:
+        """Telegram caps captions at 1024 chars; always keep the new link."""
+        tail = "\n\n" + link_line
+        room = limit - len(tail)
+        body = body.strip()
+        if len(body) > room:
+            body = body[: max(0, room - 1)].rstrip() + "…"
+        return (body + tail) if body else link_line
+
     async def _handover_to_bot(
         self, client: TelegramClient, bot_name: str, storage_channel_id: int,
         storage_ids: List[int], link_id: int,
@@ -230,6 +260,7 @@ class AutomationPipeline:
         )
         post = existing.scalar_one_or_none()
         if post and post.status in ("completed", "skipped"):
+            post._already_done = True
             return post
 
         url = self.extract_url_from_message(message)
@@ -264,13 +295,21 @@ class AutomationPipeline:
             await session.commit()
 
             # 1. Image of the source post (if any)
-            image_path = None
-            if isinstance(message.media, MessageMediaPhoto):
-                image_path = await client.download_media(message, file=str(job_dir / "cover"))
+            image_path = await self._get_cover(client, message, job_dir)
+            if not image_path and getattr(message, "grouped_id", None):
+                # album: the image may be another message of the same group
+                try:
+                    near = await client.get_messages(source_channel_id, ids=list(range(message.id - 9, message.id + 10)))
+                    for m in near:
+                        if m and getattr(m, "grouped_id", None) == message.grouped_id and isinstance(m.media, MessageMediaPhoto):
+                            image_path = await client.download_media(m, file=str(job_dir / "cover"))
+                            break
+                except Exception:  # noqa: BLE001
+                    pass
 
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
-            proc_caption = self.clean_caption(caption, url)
+            proc_caption = self._fit_caption(self.clean_caption(caption, None).replace(url, "").strip(), url)
             if image_path:
                 sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
             else:
@@ -329,11 +368,12 @@ class AutomationPipeline:
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
-            final_caption = (body + "\n\n" if body else "") + f"\U0001F449 {new_link}"
+            final_caption = self._fit_caption(body, f"\U0001F449 {new_link}")
             if image_path:
+                # image + new link in ONE post
                 await client.send_file(final_channel_id, image_path, caption=final_caption)
             else:
-                await client.send_message(final_channel_id, final_caption)
+                await client.send_message(final_channel_id, final_caption, link_preview=False)
 
             post.status = "completed"
             post.completed_at = datetime.now(timezone.utc)
@@ -410,59 +450,83 @@ class AutomationPipeline:
         processing_channel_id: int,
         storage_channel_id: int,
         final_channel_id: int,
-        limit: int = 50,
+        limit: Optional[int] = 50,
+        only_new: bool = False,
+        make_admin: bool = True,
+        reset: bool = True,
     ) -> Dict[str, Any]:
-        """Process up to `limit` unprocessed source messages."""
+        """Process source messages oldest-first.
+
+        only_new=True (watch mode): start after the newest finished post and also
+        retry posts that failed (max 3 tries) – so a quiet channel costs one cheap query.
+        """
+        from sqlalchemy import func
+
         self._running = True
-        progress.reset(limit)
+        if reset:
+            progress.reset(limit or 0)
         client = await self.client_manager.ensure_connected(session)
 
-        # bot becomes admin everywhere except the Source channel
-        progress.update(stage="making_bot_admin")
-        await self.ensure_bot_admin(client, [processing_channel_id, storage_channel_id, final_channel_id])
+        if make_admin:
+            progress.update(stage="making_bot_admin")
+            await self.ensure_bot_admin(client, [processing_channel_id, storage_channel_id, final_channel_id])
 
-        processed = 0
-        success = 0
-        failed = 0
+        processed = success = failed = 0
 
         try:
-            # Iterate oldest first
-            async for message in client.iter_messages(
-                source_channel_id, reverse=True, limit=limit
-            ):
+            messages: List[Message] = []
+            if only_new:
+                max_done = (
+                    await session.execute(
+                        select(func.max(SourcePost.message_id)).where(
+                            SourcePost.channel_id == source_channel_id,
+                            SourcePost.status.in_(("completed", "skipped")),
+                        )
+                    )
+                ).scalar() or 0
+                retry_ids = (
+                    await session.execute(
+                        select(SourcePost.message_id).where(
+                            SourcePost.channel_id == source_channel_id,
+                            SourcePost.status == "failed",
+                            SourcePost.retry_count < 3,
+                        )
+                    )
+                ).scalars().all()
+                if retry_ids:
+                    got = await client.get_messages(source_channel_id, ids=list(retry_ids))
+                    messages.extend(m for m in got if m)
+                async for m in client.iter_messages(source_channel_id, reverse=True, min_id=max_done, limit=None):
+                    messages.append(m)
+                messages.sort(key=lambda m: m.id)
+                progress.update(posts_total=progress._state.get("posts_done", 0) + progress._state.get("posts_failed", 0) + len(messages))
+            else:
+                async for m in client.iter_messages(source_channel_id, reverse=True, limit=limit):
+                    messages.append(m)
+
+            for message in messages:
                 if not self._running:
                     break
                 while self._paused:
                     await asyncio.sleep(1)
-
                 if not message.media and not (message.message or message.raw_text):
                     continue
 
                 post = await self.process_source_message(
-                    session,
-                    client,
-                    message,
-                    source_channel_id,
-                    processing_channel_id,
-                    storage_channel_id,
-                    final_channel_id,
+                    session, client, message,
+                    source_channel_id, processing_channel_id, storage_channel_id, final_channel_id,
                 )
                 await session.commit()
+                if post is None or getattr(post, "_already_done", False):
+                    continue
                 processed += 1
-                if post and post.status == "completed":
+                if post.status == "completed":
                     success += 1
-                elif post and post.status == "failed":
+                elif post.status == "failed":
                     failed += 1
-
                 await asyncio.sleep(0.5)  # polite rate limit
-
         finally:
             self._running = False
             progress.update(stage="finished")
 
-        return {
-            "processed": processed,
-            "success": success,
-            "failed": failed,
-            "running": self._running,
-        }
+        return {"processed": processed, "success": success, "failed": failed}

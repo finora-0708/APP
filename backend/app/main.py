@@ -34,7 +34,21 @@ async def lifespan(app: FastAPI):
         delivery_app = await start_in_background()
     except Exception as exc:  # noqa: BLE001
         logger.error("delivery_bot_start_failed", error=str(exc))
+    try:
+        from app.automation import watcher
+
+        if await watcher.flag_enabled():
+            await watcher.start(persist=False)  # auto mode survives redeploys
+    except Exception as exc:  # noqa: BLE001
+        logger.error("watch_resume_failed", error=str(exc))
     yield
+    try:
+        from app.automation import watcher as _w
+
+        if _w._task:
+            _w._task.cancel()
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from app.telegram.delivery_bot import stop_background
 

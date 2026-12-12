@@ -49,3 +49,9 @@ export const checkStorage = () =>
   api.get("/automation/check-storage").then((r) => r.data);
 export const makeBotAdmin = () =>
   api.post("/automation/make-bot-admin").then((r) => r.data);
+export const watchStart = () =>
+  api.post("/automation/watch/start").then((r) => r.data);
+export const watchStop = () =>
+  api.post("/automation/watch/stop").then((r) => r.data);
+export const getLinks = () =>
+  api.get("/automation/links").then((r) => r.data);
