@@ -22,6 +22,7 @@ class GeneratedLink(Base):
     original_source_link: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Final channel message IDs (JSON list stored as text for simplicity)
+    storage_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     final_channel_message_ids: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON array
     file_count: Mapped[int] = mapped_column(Integer, default=0)
 

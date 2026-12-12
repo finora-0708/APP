@@ -65,6 +65,7 @@ def scheduled_github_sync():
 def run_automation_batch(
     source_channel_id: int,
     processing_channel_id: int,
+    storage_channel_id: int,
     final_channel_id: int,
     limit: int = 20,
 ):
@@ -77,6 +78,7 @@ def run_automation_batch(
                 session,
                 source_channel_id,
                 processing_channel_id,
+                storage_channel_id,
                 final_channel_id,
                 limit=limit,
             )

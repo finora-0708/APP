@@ -1,17 +1,20 @@
-"""Core three-channel automation pipeline.
+"""Four-channel automation pipeline.
 
-CHANNEL 1 = Source
-CHANNEL 2 = Processing
-CHANNEL 3 = Final media
+CHANNEL 1 = Source      (old posts with old bot links)
+CHANNEL 2 = Processing  (image + detected old link, cleaned caption)
+CHANNEL 3 = Storage     (videos downloaded via the old bot are stored here)
+CHANNEL 4 = Final       (image + NEW delivery-bot link)
 
-Pipeline steps:
-1. Read source posts (oldest → newest)
-2. Extract clickable URL from caption / buttons
-3. Publish cleaned post to processing channel
-4. Resolve authorized bot link & download media
-5. Upload real files to final channel
-6. Generate unique collection link
-7. Cleanup temporary files
+Per post:
+1. Read source post, extract the old bot link, grab its image
+2. Publish image + detected link to Processing
+3. Open the old bot link with the user account, download the videos
+4. Upload the videos to Storage
+5. Create a collection id -> Storage message ids (kept in DB, synced to GitHub)
+6. Publish image + new delivery-bot link to Final
+7. Cleanup temp files
+
+When someone opens the new link, the delivery bot copies the videos from Storage.
 """
 
 from __future__ import annotations
@@ -143,6 +146,16 @@ class AutomationPipeline:
     # ------------------------------------------------------------------
     # Pipeline steps (skeletons – full download/upload in next iteration)
     # ------------------------------------------------------------------
+    async def _delivery_bot_username(self) -> str:
+        if self.settings.delivery_bot_username:
+            return self.settings.delivery_bot_username.lstrip("@")
+        if not self.settings.delivery_bot_token:
+            raise RuntimeError("Set DELIVERY_BOT_TOKEN (or DELIVERY_BOT_USERNAME) to build new links")
+        from telegram import Bot
+
+        me = await Bot(self.settings.delivery_bot_token).get_me()
+        return me.username
+
     async def process_source_message(
         self,
         session: AsyncSession,
@@ -150,11 +163,12 @@ class AutomationPipeline:
         message: Message,
         source_channel_id: int,
         processing_channel_id: int,
+        storage_channel_id: int,
         final_channel_id: int,
     ) -> Optional[SourcePost]:
         """Process a single source message through the full pipeline."""
+        from app.automation.media_handler import MediaHandler
 
-        # Idempotency check
         existing = await session.execute(
             select(SourcePost).where(
                 SourcePost.channel_id == source_channel_id,
@@ -162,8 +176,7 @@ class AutomationPipeline:
             )
         )
         post = existing.scalar_one_or_none()
-        if post and post.status in ("completed", "processing", "uploaded"):
-            logger.info("skip_already_processed", message_id=message.id)
+        if post and post.status in ("completed", "skipped"):
             return post
 
         url = self.extract_url_from_message(message)
@@ -189,35 +202,92 @@ class AutomationPipeline:
             await session.flush()
             return post
 
+        handler = MediaHandler()
+        job_dir = handler._job_dir(post.id)
         try:
             post.status = "processing"
+            post.error_message = None
             await session.flush()
 
-            # Step 2: Publish to processing channel
-            # (Full implementation will send media + cleaned caption)
+            # 1. Image of the source post (if any)
+            image_path = None
+            if isinstance(message.media, MessageMediaPhoto):
+                image_path = await client.download_media(message, file=str(job_dir / "cover"))
+
+            # 2. Processing channel: image + detected old link
+            proc_caption = self.clean_caption(caption, url)
+            if image_path:
+                sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
+            else:
+                sent = await client.send_message(processing_channel_id, proc_caption)
+            post.processing_channel_message_id = sent.id
             post.status = "published_processing"
             await session.flush()
 
-            # Step 3–4: Download media via authorized bot interaction
-            # and upload to final channel – implemented in media_handler
-            # Placeholder: mark for worker
-            post.status = "pending_download"
+            # 3. Download videos through the old bot
+            files = await handler.resolve_bot_and_download(client, url, job_dir / "media")
+            if not files:
+                raise ValueError("Old bot sent no media")
+            max_bytes = self.settings.max_media_size_mb * 1024 * 1024
+            for f in files:
+                if f["file_size"] > max_bytes:
+                    raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
+            post.status = "downloaded"
+            post.media_count = len(files)
             await session.flush()
 
-            logger.info(
-                "source_post_queued",
-                message_id=message.id,
-                url=url[:80] if url else None,
+            # 4. Upload to Storage channel
+            storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
+            if not storage_ids:
+                raise ValueError("Upload to storage channel produced no messages")
+            post.status = "uploaded"
+            await session.flush()
+
+            # 5. Collection link (storage message ids)
+            link = await self.create_collection_link(
+                session, post, storage_ids, len(storage_ids), storage_channel_id
             )
+            for rec_file, mid in zip(files, storage_ids):
+                session.add(
+                    MediaRecord(
+                        source_post_id=post.id,
+                        generated_link_id=link.id,
+                        final_channel_id=storage_channel_id,
+                        final_message_id=mid,
+                        file_type=rec_file["file_type"],
+                        file_name=rec_file["file_name"],
+                        mime_type=rec_file.get("mime_type"),
+                        file_size=rec_file["file_size"],
+                        status="uploaded",
+                    )
+                )
+
+            # 6. Final channel: image + NEW link
+            bot_name = await self._delivery_bot_username()
+            new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
+            body = self.clean_caption(caption, None)
+            body = body.replace(url, "").strip()
+            final_caption = (body + "\n\n" if body else "") + f"\U0001F449 {new_link}"
+            if image_path:
+                await client.send_file(final_channel_id, image_path, caption=final_caption)
+            else:
+                await client.send_message(final_channel_id, final_caption)
+
+            post.status = "completed"
+            post.completed_at = datetime.now(timezone.utc)
+            await session.flush()
+            logger.info("source_post_done", message_id=message.id, link=link.collection_id)
             return post
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             post.status = "failed"
-            post.error_message = str(exc)
+            post.error_message = str(exc)[:1000]
             post.retry_count += 1
             await session.flush()
             logger.error("process_failed", message_id=message.id, error=str(exc))
             return post
+        finally:
+            handler.cleanup_job(post.id)
 
     def _detect_media_type(self, message: Message) -> str:
         if not message.media:
@@ -234,6 +304,7 @@ class AutomationPipeline:
         source_post: SourcePost,
         final_message_ids: List[int],
         file_count: int,
+        storage_channel_id: Optional[int] = None,
     ) -> GeneratedLink:
         """Create a unique deep-link mapping for the delivery bot."""
         collection_id = generate_collection_id()
@@ -251,15 +322,12 @@ class AutomationPipeline:
             collection_id=collection_id,
             source_post_id=source_post.id,
             original_source_link=source_post.extracted_url,
+            storage_channel_id=storage_channel_id,
             final_channel_message_ids=json.dumps(final_message_ids),
             file_count=file_count,
             status="active",
         )
         session.add(link)
-        await session.flush()
-
-        source_post.status = "completed"
-        source_post.completed_at = datetime.now(timezone.utc)
         await session.flush()
 
         logger.info(
@@ -275,6 +343,7 @@ class AutomationPipeline:
         session: AsyncSession,
         source_channel_id: int,
         processing_channel_id: int,
+        storage_channel_id: int,
         final_channel_id: int,
         limit: int = 50,
     ) -> Dict[str, Any]:
@@ -305,10 +374,12 @@ class AutomationPipeline:
                     message,
                     source_channel_id,
                     processing_channel_id,
+                    storage_channel_id,
                     final_channel_id,
                 )
+                await session.commit()
                 processed += 1
-                if post and post.status in ("completed", "pending_download", "published_processing"):
+                if post and post.status == "completed":
                     success += 1
                 elif post and post.status == "failed":
                     failed += 1

@@ -38,6 +38,7 @@ class Settings(BaseSettings):
 
     # Bots
     delivery_bot_token: str = ""
+    delivery_bot_username: str = ""  # optional; auto-detected from token if empty
     admin_bot_token: str = ""
     admin_telegram_ids: str = ""
 
