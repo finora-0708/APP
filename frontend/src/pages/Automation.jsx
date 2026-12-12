@@ -6,10 +6,12 @@ import {
   runAutomationBatch,
   getBatchStatus,
   checkStorage,
+  makeBotAdmin,
 } from "../services/api";
 
 const STAGES = {
   starting: "Starting",
+  making_bot_admin: "Making bot admin in channels",
   processing: "Reading source post",
   publishing_processing: "Posting in Processing channel",
   waiting_old_bot: "Waiting for old bot to send videos",
@@ -72,6 +74,15 @@ export default function Automation() {
       clearInterval(t);
     };
   }, []);
+
+  const onMakeAdmin = async () => {
+    try {
+      const r = await makeBotAdmin();
+      setMsg("Bot admin: " + Object.entries(r).map(([k, v]) => `${k}: ${v}`).join("\n"));
+    } catch (e) {
+      setMsg(e.response?.data?.detail || e.message);
+    }
+  };
 
   const onCheckStorage = async () => {
     const r = await checkStorage().catch((e) => ({
@@ -289,6 +300,12 @@ export default function Automation() {
         </div>
       )}
 
+      <button
+        onClick={onMakeAdmin}
+        className="mr-2 rounded-lg bg-slate-700 hover:bg-slate-600 px-4 py-2 text-sm font-medium"
+      >
+        Make bot admin in channels
+      </button>
       <button
         onClick={onCheckStorage}
         className="rounded-lg bg-slate-700 hover:bg-slate-600 px-4 py-2 text-sm font-medium"

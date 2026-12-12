@@ -157,6 +157,33 @@ class AutomationPipeline:
         me = await Bot(self.settings.delivery_bot_token).get_me()
         return me.username
 
+    async def ensure_bot_admin(
+        self, client: TelegramClient, channel_ids: List[int]
+    ) -> Dict[str, str]:
+        """Make the delivery bot an admin in the given channels (the account must be able to add admins)."""
+        result: Dict[str, str] = {}
+        try:
+            bot_name = await self._delivery_bot_username()
+            bot = await client.get_entity(bot_name)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"cannot find delivery bot: {exc}"
+            for cid in channel_ids:
+                result[str(cid)] = msg
+            return result
+        for cid in channel_ids:
+            try:
+                ent = await client.get_entity(cid)
+                await client.edit_admin(
+                    ent, bot, is_admin=True, title="Bot",
+                    post_messages=True, edit_messages=True, delete_messages=True, invite_users=True,
+                )
+                result[str(cid)] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                result[str(cid)] = f"failed: {exc}"
+                progress.add_error(f"make bot admin in {cid}: {exc}")
+                logger.error("ensure_bot_admin_failed", channel=cid, error=str(exc))
+        return result
+
     async def _handover_to_bot(
         self, client: TelegramClient, bot_name: str, storage_channel_id: int,
         storage_ids: List[int], link_id: int,
@@ -389,6 +416,10 @@ class AutomationPipeline:
         self._running = True
         progress.reset(limit)
         client = await self.client_manager.ensure_connected(session)
+
+        # bot becomes admin everywhere except the Source channel
+        progress.update(stage="making_bot_admin")
+        await self.ensure_bot_admin(client, [processing_channel_id, storage_channel_id, final_channel_id])
 
         processed = 0
         success = 0
