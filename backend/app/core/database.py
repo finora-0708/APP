@@ -18,14 +18,25 @@ class Base(DeclarativeBase):
 
 def _make_engine():
     settings = get_settings()
-    return create_async_engine(
+    is_sqlite = "sqlite" in settings.database_url
+    eng = create_async_engine(
         settings.database_url,
         echo=settings.app_debug,
         pool_pre_ping=True,
-        connect_args={"check_same_thread": False}
-        if "sqlite" in settings.database_url
-        else {},
+        connect_args={"check_same_thread": False, "timeout": 30} if is_sqlite else {},
     )
+    if is_sqlite:
+        from sqlalchemy import event
+
+        @event.listens_for(eng.sync_engine, "connect")
+        def _sqlite_pragmas(dbapi_conn, _rec):  # noqa: ANN001
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
+            cur.execute("PRAGMA busy_timeout=30000")  # wait instead of 'database is locked'
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.close()
+
+    return eng
 
 
 engine = _make_engine()

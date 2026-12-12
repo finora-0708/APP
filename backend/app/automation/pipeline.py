@@ -194,12 +194,12 @@ class AutomationPipeline:
                 status="pending",
             )
             session.add(post)
-            await session.flush()
+            await session.commit()
 
         if not url:
             post.status = "skipped"
             post.error_message = "No extractable URL"
-            await session.flush()
+            await session.commit()
             return post
 
         handler = MediaHandler()
@@ -207,7 +207,7 @@ class AutomationPipeline:
         try:
             post.status = "processing"
             post.error_message = None
-            await session.flush()
+            await session.commit()
 
             # 1. Image of the source post (if any)
             image_path = None
@@ -222,7 +222,7 @@ class AutomationPipeline:
                 sent = await client.send_message(processing_channel_id, proc_caption)
             post.processing_channel_message_id = sent.id
             post.status = "published_processing"
-            await session.flush()
+            await session.commit()
 
             # 3. Download videos through the old bot
             files = await handler.resolve_bot_and_download(client, url, job_dir / "media")
@@ -234,14 +234,14 @@ class AutomationPipeline:
                     raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
             post.status = "downloaded"
             post.media_count = len(files)
-            await session.flush()
+            await session.commit()
 
             # 4. Upload to Storage channel
             storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
             if not storage_ids:
                 raise ValueError("Upload to storage channel produced no messages")
             post.status = "uploaded"
-            await session.flush()
+            await session.commit()
 
             # 5. Collection link (storage message ids)
             link = await self.create_collection_link(
@@ -275,7 +275,7 @@ class AutomationPipeline:
 
             post.status = "completed"
             post.completed_at = datetime.now(timezone.utc)
-            await session.flush()
+            await session.commit()
             logger.info("source_post_done", message_id=message.id, link=link.collection_id)
             return post
 
@@ -283,7 +283,7 @@ class AutomationPipeline:
             post.status = "failed"
             post.error_message = str(exc)[:1000]
             post.retry_count += 1
-            await session.flush()
+            await session.commit()
             logger.error("process_failed", message_id=message.id, error=str(exc))
             return post
         finally:
