@@ -28,6 +28,7 @@ from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.models.media_record import MediaRecord
 from app.models.source_post import SourcePost
+from app.automation import progress
 
 logger = get_logger(__name__)
 
@@ -55,7 +56,12 @@ class MediaHandler:
             return files
 
         try:
-            path = await client.download_media(message, file=str(dest_dir / ""))
+            progress.update(stage="downloading", file=f"message {message.id}", current=0, total=0)
+            path = await client.download_media(
+                message,
+                file=str(dest_dir / ""),
+                progress_callback=progress.callback("downloading", f"message {message.id}"),
+            )
             if path:
                 p = Path(path)
                 file_type = "photo"
@@ -139,6 +145,7 @@ class MediaHandler:
         client.add_event_handler(handler, events.NewMessage(from_users=entity))
 
         try:
+            progress.update(stage="waiting_old_bot", file=None, current=0, total=0)
             if start_payload:
                 await client.send_message(entity, f"/start {start_payload}")
             else:
@@ -176,6 +183,11 @@ class MediaHandler:
                 continue
 
             cap = caption if i == 0 else None
+            progress.update(
+                stage="uploading", file=f.get("file_name") or os.path.basename(path),
+                file_index=i + 1, file_count=len(files), current=0, total=f.get("file_size") or 0,
+            )
+            cb = progress.callback("uploading", f.get("file_name"))
             try:
                 if f["file_type"] == "photo":
                     msg = await client.send_file(
@@ -183,6 +195,7 @@ class MediaHandler:
                         path,
                         caption=cap,
                         force_document=False,
+                        progress_callback=cb,
                     )
                 else:
                     msg = await client.send_file(
@@ -190,6 +203,8 @@ class MediaHandler:
                         path,
                         caption=cap,
                         force_document=f["file_type"] == "document",
+                        supports_streaming=f["file_type"] == "video",
+                        progress_callback=cb,
                     )
                 if isinstance(msg, list):
                     message_ids.extend(m.id for m in msg)
