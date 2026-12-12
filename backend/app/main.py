@@ -58,3 +58,25 @@ async def health():
 from app.api import router as api_router  # noqa: E402
 
 app.include_router(api_router, prefix=settings.api_v1_prefix)
+
+
+# Serve the built admin UI (React SPA) when present
+import os  # noqa: E402
+from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+_static_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
+if os.path.isdir(_static_dir):
+    _assets = os.path.join(_static_dir, "assets")
+    if os.path.isdir(_assets):
+        app.mount("/assets", StaticFiles(directory=_assets), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        if full_path.startswith(("api/", "docs", "openapi")):
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404)
+        candidate = os.path.normpath(os.path.join(_static_dir, full_path))
+        if full_path and candidate.startswith(_static_dir) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(_static_dir, "index.html"))
