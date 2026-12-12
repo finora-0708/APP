@@ -164,15 +164,29 @@ class SubscriptionService:
         return list(result.scalars().all())
 
     async def seed_default_plans(self, session: AsyncSession) -> None:
-        from sqlalchemy import func
-        result = await session.execute(select(func.count()).select_from(Plan))
-        if (result.scalar() or 0) > 0:
-            return
-        defaults = [
-            Plan(name="Basic", price=49, duration_days=7, usage_limit=50, description="₹49 / 7 days", sort_order=1),
-            Plan(name="Pro", price=99, duration_days=30, usage_limit=300, description="₹99 / 30 days", sort_order=2),
-            Plan(name="Premium", price=249, duration_days=90, unlimited=True, description="₹249 / 90 days – unlimited", sort_order=3),
+        """Keep the plan list in sync: Rs15/7d, Rs30/15d, Rs50/30d (unlimited use in period)."""
+        wanted = [
+            ("Basic", 15, 7, 1),
+            ("Standard", 30, 15, 2),
+            ("Premium", 50, 30, 3),
         ]
-        for p in defaults:
-            session.add(p)
+        existing = (await session.execute(select(Plan))).scalars().all()
+        by_name = {p.name: p for p in existing}
+        names = {w[0] for w in wanted}
+        for name, price, days, order in wanted:
+            plan = by_name.get(name)
+            if plan is None:
+                plan = Plan(name=name)
+                session.add(plan)
+            plan.price = price
+            plan.currency = "INR"
+            plan.duration_days = days
+            plan.unlimited = True
+            plan.usage_limit = None
+            plan.is_active = True
+            plan.sort_order = order
+            plan.description = f"₹{price} / {days} days"
+        for p in existing:
+            if p.name not in names:
+                p.is_active = False
         await session.flush()
