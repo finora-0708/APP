@@ -28,6 +28,10 @@ class MediaRecord(Base):
     file_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     file_unique_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
+    # Delivery bot's own file_id (captured when the account forwards the file to the bot)
+    bot_file_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    bot_file_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
     # Temporary path used during processing (cleaned after upload)
     temp_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 

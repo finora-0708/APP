@@ -157,6 +157,31 @@ class AutomationPipeline:
         me = await Bot(self.settings.delivery_bot_token).get_me()
         return me.username
 
+    async def _handover_to_bot(
+        self, client: TelegramClient, bot_name: str, storage_channel_id: int,
+        storage_ids: List[int], link_id: int,
+    ) -> None:
+        """Forward stored videos from Storage to the delivery bot with the user account
+        (server-side, no re-upload). The bot records each file_id as it arrives."""
+        from app.core.database import AsyncSessionLocal
+
+        entity = await client.get_entity(bot_name)
+        if not getattr(self, "_bot_started", False):
+            await client.send_message(entity, "/start")
+            self._bot_started = True
+        await client.forward_messages(entity, storage_ids, from_peer=storage_channel_id)
+
+        # wait (max 90s) until the bot reported a file_id for every file
+        for _ in range(45):
+            await asyncio.sleep(2)
+            async with AsyncSessionLocal() as s2:
+                rows = (
+                    await s2.execute(select(MediaRecord).where(MediaRecord.generated_link_id == link_id))
+                ).scalars().all()
+                if rows and all(r.bot_file_id for r in rows):
+                    return
+        logger.warning("handover_incomplete", link_id=link_id)
+
     async def process_source_message(
         self,
         session: AsyncSession,
@@ -265,9 +290,15 @@ class AutomationPipeline:
                     )
                 )
 
+            # 5b. Hand the stored videos to the delivery bot (account forwards them,
+            #     bot keeps their file_ids). The bot never writes to any channel.
+            bot_name = await self._delivery_bot_username()
+            progress.update(stage="handover_to_bot", file=None, current=0, total=0)
+            await session.commit()
+            await self._handover_to_bot(client, bot_name, storage_channel_id, storage_ids, link.id)
+
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
-            bot_name = await self._delivery_bot_username()
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()

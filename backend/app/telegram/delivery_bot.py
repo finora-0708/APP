@@ -12,13 +12,15 @@ from typing import Optional
 
 from sqlalchemy import select
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import get_logger
 from app.models.delivery_log import DeliveryLog
 from app.models.generated_link import GeneratedLink
+from app.models.media_record import MediaRecord
+from app.models.telegram_account import TelegramAccount
 from app.services.subscription_service import SubscriptionService
 from app.services.user_service import UserService
 
@@ -61,35 +63,38 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("Free limit finished. Please buy a plan to continue.")
             return
 
-        ids = json.loads(link.final_channel_message_ids or "[]")
+        records = (
+            await session.execute(
+                select(MediaRecord)
+                .where(MediaRecord.generated_link_id == link.id)
+                .order_by(MediaRecord.final_message_id)
+            )
+        ).scalars().all()
         sent = failed = 0
         last_error = ""
-        for i in range(0, len(ids), 50):
-            chunk = ids[i : i + 50]
+        for rec in records:
             try:
-                await context.bot.copy_messages(
-                    chat_id=msg.chat_id,
-                    from_chat_id=link.storage_channel_id,
-                    message_ids=chunk,
-                )
-                sent += len(chunk)
-                continue
-            except Exception as exc:  # noqa: BLE001
-                last_error = f"{type(exc).__name__}: {exc}"
-                logger.error("delivery_copy_batch_failed", error=last_error,
-                             storage=link.storage_channel_id, ids=chunk)
-            # fallback: one by one (a single deleted message must not block the rest)
-            for mid in chunk:
-                try:
+                if rec.bot_file_id:
+                    # preferred: bot's own file_id -> bot needs no access to any channel
+                    if rec.bot_file_type == "video":
+                        await context.bot.send_video(msg.chat_id, rec.bot_file_id, supports_streaming=True)
+                    elif rec.bot_file_type == "photo":
+                        await context.bot.send_photo(msg.chat_id, rec.bot_file_id)
+                    else:
+                        await context.bot.send_document(msg.chat_id, rec.bot_file_id)
+                else:
+                    # old links without file_id: copy from Storage (needs bot access there)
                     await context.bot.copy_message(
-                        chat_id=msg.chat_id, from_chat_id=link.storage_channel_id, message_id=mid
+                        chat_id=msg.chat_id,
+                        from_chat_id=link.storage_channel_id,
+                        message_id=rec.final_message_id,
                     )
-                    sent += 1
-                except Exception as exc:  # noqa: BLE001
-                    failed += 1
-                    last_error = f"{type(exc).__name__}: {exc}"
-                    logger.error("delivery_copy_failed", error=last_error,
-                                 storage=link.storage_channel_id, message_id=mid)
+                sent += 1
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                last_error = f"{type(exc).__name__}: {exc}"
+                logger.error("delivery_send_failed", error=last_error, record=rec.id)
+
         if last_error:
             log.error_message = last_error[:500]
 
@@ -110,15 +115,64 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         admin_id,
                         f"Delivery failed for link {payload} (storage {link.storage_channel_id}).\n"
                         f"Reason: {last_error}\n"
-                        "Check: bot must be ADMIN of the Storage channel and the stored messages must exist.",
+                        "Old link without bot file? Run the batch again for this post (the account hands videos to the bot).",
                     )
                 except Exception:  # noqa: BLE001
                     pass
 
 
+async def _allowed_uploader_ids() -> set:
+    ids = set(settings.admin_ids)
+    async with AsyncSessionLocal() as session:
+        rows = (await session.execute(select(TelegramAccount.user_id))).scalars().all()
+    ids.update(r for r in rows if r)
+    return ids
+
+
+async def capture_forwarded(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The connected Telegram account forwards stored videos here; remember their file_ids."""
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user or user.id not in await _allowed_uploader_ids():
+        return
+    origin = getattr(msg, "forward_origin", None)
+    chat = getattr(origin, "chat", None)
+    mid = getattr(origin, "message_id", None)
+    if chat is None or mid is None:
+        return
+    if msg.video:
+        fid, ftype = msg.video.file_id, "video"
+    elif msg.photo:
+        fid, ftype = msg.photo[-1].file_id, "photo"
+    elif msg.document:
+        fid, ftype = msg.document.file_id, "document"
+    elif msg.animation:
+        fid, ftype = msg.animation.file_id, "document"
+    else:
+        return
+    async with AsyncSessionLocal() as session:
+        recs = (
+            await session.execute(
+                select(MediaRecord).where(
+                    MediaRecord.final_channel_id == chat.id, MediaRecord.final_message_id == mid
+                )
+            )
+        ).scalars().all()
+        for r in recs:
+            r.bot_file_id, r.bot_file_type = fid, ftype
+        await session.commit()
+    logger.info("bot_file_captured", storage=chat.id, message_id=mid, matched=len(recs))
+
+
 def build_app() -> Application:
     app = Application.builder().token(settings.delivery_bot_token).build()
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(
+        MessageHandler(
+            filters.FORWARDED & (filters.VIDEO | filters.PHOTO | filters.Document.ALL | filters.ANIMATION),
+            capture_forwarded,
+        )
+    )
     return app
 
 

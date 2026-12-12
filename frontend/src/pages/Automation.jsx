@@ -15,6 +15,7 @@ const STAGES = {
   waiting_old_bot: "Waiting for old bot to send videos",
   downloading: "Downloading",
   uploading: "Uploading to Storage",
+  handover_to_bot: "Giving videos to the delivery bot",
   publishing_final: "Posting in Final channel",
   post_done: "Post done",
   finished: "Finished",
