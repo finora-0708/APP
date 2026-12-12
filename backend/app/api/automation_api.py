@@ -84,7 +84,9 @@ async def _run_batch_inline(src, proc, stor, fin, limit):
 async def batch_status():
     from app.automation import progress
 
-    return {**_batch_state, "progress": progress.snapshot()}
+    from app.automation import watcher
+
+    return {**_batch_state, "progress": progress.snapshot(), "watch": dict(watcher.state)}
 
 
 @router.post("/run-batch")
@@ -100,8 +102,10 @@ async def run_batch(body: RunBatchBody, db: AsyncSession = Depends(get_db)):
     fin = body.final_channel_id or by_type.get("final") or settings.final_channel_id
     if not all([src, proc, stor, fin]):
         raise HTTPException(400, "Select Source, Processing, Storage and Final channels first")
-    if _batch_state["running"]:
-        raise HTTPException(409, "A batch is already running")
+    from app.automation import watcher
+
+    if _batch_state["running"] or watcher.is_running():
+        raise HTTPException(409, "Auto mode / a batch is already running")
     # Runs inside this service (no separate worker / Redis needed)
     asyncio.create_task(_run_batch_inline(int(src), int(proc), int(stor), int(fin), body.limit))
     return {"status": "started"}
@@ -241,3 +245,59 @@ async def make_bot_admin(db: AsyncSession = Depends(get_db)):
     except Exception as e:
         raise HTTPException(400, f"Telegram account not connected: {e}")
     return await AutomationPipeline().ensure_bot_admin(client, ids)
+
+
+@router.post("/watch/start")
+async def watch_start():
+    from app.automation import watcher
+
+    await watcher.start()
+    return dict(watcher.state)
+
+
+@router.post("/watch/stop")
+async def watch_stop():
+    from app.automation import watcher
+
+    await watcher.stop()
+    return dict(watcher.state)
+
+
+@router.get("/links")
+async def list_links(limit: int = 100, db: AsyncSession = Depends(get_db)):
+    """Generated links: which source post each one came from."""
+    from app.models.generated_link import GeneratedLink
+    from app.models.source_post import SourcePost
+
+    rows = (
+        await db.execute(
+            select(GeneratedLink, SourcePost)
+            .join(SourcePost, SourcePost.id == GeneratedLink.source_post_id)
+            .order_by(GeneratedLink.id.desc())
+            .limit(min(limit, 500))
+        )
+    ).all()
+    bot = None
+    try:
+        from app.automation.pipeline import AutomationPipeline
+
+        bot = await AutomationPipeline()._delivery_bot_username()
+    except Exception:  # noqa: BLE001
+        pass
+    out = []
+    for link, post in rows:
+        text = (post.original_caption or "").strip().splitlines()
+        out.append(
+            {
+                "collection_id": link.collection_id,
+                "new_link": f"https://t.me/{bot}?start={link.collection_id}" if bot else None,
+                "old_link": post.extracted_url,
+                "source_message_id": post.message_id,
+                "title": text[0][:80] if text else "",
+                "files": link.file_count,
+                "status": link.status,
+                "post_status": post.status,
+                "created_at": link.created_at.isoformat() if link.created_at else None,
+            }
+        )
+    return {"count": len(out), "links": out}

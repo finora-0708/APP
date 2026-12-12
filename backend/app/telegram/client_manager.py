@@ -31,7 +31,20 @@ logger = get_logger(__name__)
 class TelegramClientManager:
     """Manages a single active Telethon client for the platform user account."""
 
+    _instance: "Optional[TelegramClientManager]" = None
+
+    def __new__(cls):
+        # One shared manager: two Telethon clients on the same session get the
+        # session killed by Telegram (AuthKeyDuplicated -> forced logout).
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
     def __init__(self):
+        if self._initialized:
+            return
+        self._initialized = True
         self.settings = get_settings()
         self.encryptor = get_encryptor(
             self.settings.telegram_session_encryption_key

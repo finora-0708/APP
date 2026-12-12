@@ -7,6 +7,9 @@ import {
   getBatchStatus,
   checkStorage,
   makeBotAdmin,
+  watchStart,
+  watchStop,
+  getLinks,
 } from "../services/api";
 
 const STAGES = {
@@ -20,6 +23,7 @@ const STAGES = {
   handover_to_bot: "Giving videos to the delivery bot",
   publishing_final: "Posting in Final channel",
   post_done: "Post done",
+  waiting_new_posts: "Waiting for new posts",
   finished: "Finished",
 };
 const fmtMB = (b) => ((b || 0) / 1048576).toFixed(1);
@@ -59,6 +63,7 @@ export default function Automation() {
   const [msg, setMsg] = useState("");
   const [loadingDialogs, setLoadingDialogs] = useState(false);
   const [batch, setBatch] = useState(null);
+  const [links, setLinks] = useState([]);
 
   // live progress: poll while a batch runs (and once on page open)
   useEffect(() => {
@@ -67,13 +72,28 @@ export default function Automation() {
       const st = await getBatchStatus().catch(() => null);
       if (!stop && st) setBatch(st);
     };
+    const loadLinks = () =>
+      getLinks().then((r) => !stop && setLinks(r.links || [])).catch(() => {});
     tick();
+    loadLinks();
     const t = setInterval(tick, 2000);
+    const t2 = setInterval(loadLinks, 10000);
     return () => {
       stop = true;
       clearInterval(t);
+      clearInterval(t2);
     };
   }, []);
+
+  const toggleWatch = async () => {
+    try {
+      if (batch?.watch?.enabled) await watchStop();
+      else await watchStart();
+      setMsg("");
+    } catch (e) {
+      setMsg(e.response?.data?.detail || e.message);
+    }
+  };
 
   const onMakeAdmin = async () => {
     try {
@@ -249,6 +269,29 @@ export default function Automation() {
         </div>
       )}
 
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
+        <p className="text-slate-400 text-xs uppercase">Auto mode</p>
+        <p className="text-slate-300">
+          Last post tak chalata hai, phir naye post ka wait karta hai aur aate hi dobara chalu ho jaata hai
+          (redeploy ke baad bhi on rehta hai).
+        </p>
+        <button
+          onClick={toggleWatch}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            batch?.watch?.enabled ? "bg-red-600 hover:bg-red-500" : "bg-emerald-600 hover:bg-emerald-500"
+          }`}
+        >
+          {batch?.watch?.enabled ? "Stop auto mode" : "Start auto mode"}
+        </button>
+        {batch?.watch?.enabled && (
+          <p>
+            Status: <strong>{{ working: "Processing posts", waiting: "Waiting for new posts", error: "Error", stopped: "Stopped" }[batch.watch.phase] || batch.watch.phase}</strong>
+            {" · "}done {batch.watch.processed_total} · failed {batch.watch.failed_total}
+            {batch.watch.last_error ? <span className="text-red-300"> · {batch.watch.last_error}</span> : null}
+          </p>
+        )}
+      </div>
+
       <div className="flex items-center gap-2">
         <input
           type="number"
@@ -264,7 +307,7 @@ export default function Automation() {
         </button>
       </div>
 
-      {batch?.progress && (batch.running || batch.progress.stage === "finished") && (
+      {batch?.progress && (batch.running || batch.watch?.enabled || batch.progress.stage === "finished") && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
           <p className="text-slate-400 text-xs uppercase">Live progress</p>
           <p>
@@ -312,6 +355,33 @@ export default function Automation() {
       >
         Check bot access to Storage
       </button>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
+        <p className="text-slate-400 text-xs uppercase">Generated links ({links.length})</p>
+        {links.length === 0 && <p className="text-slate-500">Abhi koi link generate nahi hua.</p>}
+        <div className="space-y-2 max-h-96 overflow-auto">
+          {links.map((l) => (
+            <div key={l.collection_id} className="rounded-lg border border-slate-800 p-2">
+              <p className="text-slate-200">
+                Source post #{l.source_message_id}
+                {l.title ? ` · ${l.title}` : ""} · {l.files} file(s)
+              </p>
+              {l.new_link && (
+                <p className="break-all">
+                  New:{" "}
+                  <a className="text-brand-500 underline" href={l.new_link} target="_blank" rel="noreferrer">
+                    {l.new_link}
+                  </a>{" "}
+                  <button className="text-xs text-slate-400 underline" onClick={() => navigator.clipboard?.writeText(l.new_link)}>
+                    copy
+                  </button>
+                </p>
+              )}
+              {l.old_link && <p className="break-all text-xs text-slate-500">Old: {l.old_link}</p>}
+            </div>
+          ))}
+        </div>
+      </div>
 
       {msg && <p className="text-sm text-slate-300 whitespace-pre-wrap">{msg}</p>}
     </div>
