@@ -79,3 +79,23 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await ensure_columns()
+
+
+async def ensure_columns() -> None:
+    """Tiny migration: add columns that were introduced after a table was first created (SQLite)."""
+    from sqlalchemy import text
+
+    wanted = {
+        "media_records": [("bot_file_id", "TEXT"), ("bot_file_type", "VARCHAR(20)")],
+        "generated_links": [("storage_channel_id", "BIGINT")],
+    }
+    async with engine.begin() as conn:
+        if engine.dialect.name != "sqlite":
+            return
+        for table, cols in wanted.items():
+            rows = (await conn.execute(text(f"PRAGMA table_info({table})"))).fetchall()
+            have = {r[1] for r in rows}
+            for name, typ in cols:
+                if rows and name not in have:
+                    await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {typ}"))
