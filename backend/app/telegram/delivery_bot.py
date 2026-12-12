@@ -63,6 +63,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         ids = json.loads(link.final_channel_message_ids or "[]")
         sent = failed = 0
+        last_error = ""
         for i in range(0, len(ids), 50):
             chunk = ids[i : i + 50]
             try:
@@ -72,10 +73,25 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     message_ids=chunk,
                 )
                 sent += len(chunk)
+                continue
             except Exception as exc:  # noqa: BLE001
-                failed += len(chunk)
-                log.error_message = str(exc)[:500]
-                logger.error("delivery_copy_failed", error=str(exc))
+                last_error = f"{type(exc).__name__}: {exc}"
+                logger.error("delivery_copy_batch_failed", error=last_error,
+                             storage=link.storage_channel_id, ids=chunk)
+            # fallback: one by one (a single deleted message must not block the rest)
+            for mid in chunk:
+                try:
+                    await context.bot.copy_message(
+                        chat_id=msg.chat_id, from_chat_id=link.storage_channel_id, message_id=mid
+                    )
+                    sent += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    logger.error("delivery_copy_failed", error=last_error,
+                                 storage=link.storage_channel_id, message_id=mid)
+        if last_error:
+            log.error_message = last_error[:500]
 
         log.files_sent, log.files_failed = sent, failed
         log.status = "completed" if sent and not failed else ("failed" if not sent else "in_progress")
@@ -87,6 +103,17 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await session.commit()
         if not sent:
             await msg.reply_text("Could not send the files right now. Try again later.")
+            # Tell the admins the real reason (usually: bot is not admin of the Storage channel)
+            for admin_id in settings.admin_ids:
+                try:
+                    await context.bot.send_message(
+                        admin_id,
+                        f"Delivery failed for link {payload} (storage {link.storage_channel_id}).\n"
+                        f"Reason: {last_error}\n"
+                        "Check: bot must be ADMIN of the Storage channel and the stored messages must exist.",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 def build_app() -> Application:

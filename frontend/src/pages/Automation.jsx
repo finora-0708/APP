@@ -5,7 +5,21 @@ import {
   saveChannels,
   runAutomationBatch,
   getBatchStatus,
+  checkStorage,
 } from "../services/api";
+
+const STAGES = {
+  starting: "Starting",
+  processing: "Reading source post",
+  publishing_processing: "Posting in Processing channel",
+  waiting_old_bot: "Waiting for old bot to send videos",
+  downloading: "Downloading",
+  uploading: "Uploading to Storage",
+  publishing_final: "Posting in Final channel",
+  post_done: "Post done",
+  finished: "Finished",
+};
+const fmtMB = (b) => ((b || 0) / 1048576).toFixed(1);
 
 function ChannelSelect({ label, value, onChange, dialogs, loading }) {
   return (
@@ -41,6 +55,30 @@ export default function Automation() {
   const [limit, setLimit] = useState(20);
   const [msg, setMsg] = useState("");
   const [loadingDialogs, setLoadingDialogs] = useState(false);
+  const [batch, setBatch] = useState(null);
+
+  // live progress: poll while a batch runs (and once on page open)
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      const st = await getBatchStatus().catch(() => null);
+      if (!stop && st) setBatch(st);
+    };
+    tick();
+    const t = setInterval(tick, 2000);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, []);
+
+  const onCheckStorage = async () => {
+    const r = await checkStorage().catch((e) => ({
+      ok: false,
+      reason: e.response?.data?.detail || e.message,
+    }));
+    setMsg(r.ok ? `OK: bot @${r.bot} is ${r.status} in Storage channel` : `PROBLEM: ${r.reason}`);
+  };
 
   const loadConfigured = () =>
     getChannels()
@@ -108,14 +146,7 @@ export default function Automation() {
   const run = async () => {
     try {
       const r = await runAutomationBatch(Number(limit));
-      setMsg("Batch started… status neeche update hoga");
-      const t = setInterval(async () => {
-        const st = await getBatchStatus().catch(() => null);
-        if (st && !st.running) {
-          clearInterval(t);
-          setMsg("Batch finished: " + JSON.stringify(st.last));
-        }
-      }, 4000);
+      setMsg("Batch started");
     } catch (e) {
       setMsg(e.response?.data?.detail || e.message);
     }
@@ -220,6 +251,49 @@ export default function Automation() {
           Run Batch
         </button>
       </div>
+
+      {batch?.progress && (batch.running || batch.progress.stage === "finished") && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
+          <p className="text-slate-400 text-xs uppercase">Live progress</p>
+          <p>
+            Post {batch.progress.post || "—"} · stage:{" "}
+            <strong>{STAGES[batch.progress.stage] || batch.progress.stage}</strong>
+          </p>
+          <p className="text-slate-300">
+            Done {batch.progress.posts_done} · Failed {batch.progress.posts_failed} / {batch.progress.posts_total}
+          </p>
+          {["downloading", "uploading"].includes(batch.progress.stage) && (
+            <div>
+              <p className="text-xs text-slate-400">
+                {batch.progress.file}
+                {batch.progress.file_count ? ` (file ${batch.progress.file_index}/${batch.progress.file_count})` : ""}
+                {" · "}
+                {fmtMB(batch.progress.current)} / {fmtMB(batch.progress.total)} MB · {batch.progress.percent}%
+              </p>
+              <div className="h-2 w-full rounded bg-slate-800 overflow-hidden">
+                <div className="h-2 bg-emerald-500" style={{ width: `${batch.progress.percent}%` }} />
+              </div>
+            </div>
+          )}
+          {batch.progress.errors?.length > 0 && (
+            <div className="text-red-300 text-xs space-y-1">
+              {batch.progress.errors.map((e, i) => (
+                <p key={i}>{e}</p>
+              ))}
+            </div>
+          )}
+          {batch.last && !batch.running && (
+            <p className="text-xs text-slate-400">Result: {JSON.stringify(batch.last)}</p>
+          )}
+        </div>
+      )}
+
+      <button
+        onClick={onCheckStorage}
+        className="rounded-lg bg-slate-700 hover:bg-slate-600 px-4 py-2 text-sm font-medium"
+      >
+        Check bot access to Storage
+      </button>
 
       {msg && <p className="text-sm text-slate-300 whitespace-pre-wrap">{msg}</p>}
     </div>

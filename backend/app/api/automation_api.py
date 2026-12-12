@@ -82,7 +82,9 @@ async def _run_batch_inline(src, proc, stor, fin, limit):
 
 @router.get("/batch-status")
 async def batch_status():
-    return _batch_state
+    from app.automation import progress
+
+    return {**_batch_state, "progress": progress.snapshot()}
 
 
 @router.post("/run-batch")
@@ -195,3 +197,31 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
         "storage": body.storage_channel_id,
         "final": body.final_channel_id,
     }
+
+
+@router.get("/check-storage")
+async def check_storage(db: AsyncSession = Depends(get_db)):
+    """Can the delivery bot read the Storage channel? (needed to send videos to users)"""
+    from telegram import Bot
+
+    settings = get_settings()
+    row = (
+        await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "storage"))
+    ).scalar_one_or_none()
+    if not row:
+        return {"ok": False, "reason": "Storage channel not selected"}
+    if not settings.delivery_bot_token:
+        return {"ok": False, "reason": "DELIVERY_BOT_TOKEN not set"}
+    bot = Bot(settings.delivery_bot_token)
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(row.telegram_id, me.id)
+        ok = member.status in ("administrator", "creator")
+        return {
+            "ok": ok,
+            "bot": me.username,
+            "status": member.status,
+            "reason": None if ok else f"@{me.username} is {member.status}; make it ADMIN of the Storage channel",
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": f"Bot cannot access Storage channel: {e}. Add the bot as ADMIN there."}

@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from telethon import TelegramClient
 from telethon.tl.types import Message, MessageMediaPhoto, MessageMediaDocument
 
+from app.automation import progress
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.models.generated_link import GeneratedLink
@@ -204,6 +205,7 @@ class AutomationPipeline:
 
         handler = MediaHandler()
         job_dir = handler._job_dir(post.id)
+        progress.update(post=f"#{message.id}", stage="processing", file=None, current=0, total=0, file_index=0, file_count=0)
         try:
             post.status = "processing"
             post.error_message = None
@@ -215,6 +217,7 @@ class AutomationPipeline:
                 image_path = await client.download_media(message, file=str(job_dir / "cover"))
 
             # 2. Processing channel: image + detected old link
+            progress.update(stage="publishing_processing")
             proc_caption = self.clean_caption(caption, url)
             if image_path:
                 sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
@@ -263,6 +266,7 @@ class AutomationPipeline:
                 )
 
             # 6. Final channel: image + NEW link
+            progress.update(stage="publishing_final")
             bot_name = await self._delivery_bot_username()
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
@@ -276,6 +280,7 @@ class AutomationPipeline:
             post.status = "completed"
             post.completed_at = datetime.now(timezone.utc)
             await session.commit()
+            progress.update(posts_done=progress._state.get("posts_done", 0) + 1, stage="post_done")
             logger.info("source_post_done", message_id=message.id, link=link.collection_id)
             return post
 
@@ -284,6 +289,8 @@ class AutomationPipeline:
             post.error_message = str(exc)[:1000]
             post.retry_count += 1
             await session.commit()
+            progress.update(posts_failed=progress._state.get("posts_failed", 0) + 1)
+            progress.add_error(f"post #{message.id}: {exc}")
             logger.error("process_failed", message_id=message.id, error=str(exc))
             return post
         finally:
@@ -349,6 +356,7 @@ class AutomationPipeline:
     ) -> Dict[str, Any]:
         """Process up to `limit` unprocessed source messages."""
         self._running = True
+        progress.reset(limit)
         client = await self.client_manager.ensure_connected(session)
 
         processed = 0
@@ -388,6 +396,7 @@ class AutomationPipeline:
 
         finally:
             self._running = False
+            progress.update(stage="finished")
 
         return {
             "processed": processed,
