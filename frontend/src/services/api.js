@@ -37,5 +37,9 @@ export const runAutomationBatch = (limit = 20) =>
   api.post("/automation/run-batch", { limit }).then((r) => r.data);
 export const getChannels = () =>
   api.get("/automation/channels").then((r) => r.data);
+export const getDialogs = () =>
+  api.get("/automation/dialogs").then((r) => r.data);
+export const saveChannels = (body) =>
+  api.post("/automation/channels", body).then((r) => r.data);
 
 export default api;

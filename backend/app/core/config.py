@@ -19,12 +19,17 @@ class Settings(BaseSettings):
     app_name: str = "TelegramAutomation"
     app_env: str = "production"
     app_debug: bool = False
-    secret_key: str = Field(..., min_length=32)
+    # Required in production – set SECRET_KEY in Railway Variables
+    secret_key: str = Field(
+        default="CHANGE_ME_SET_SECRET_KEY_IN_RAILWAY_ENV_AT_LEAST_32_CHARS"
+    )
     api_v1_prefix: str = "/api/v1"
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "*"
 
-    # Encryption
-    database_encryption_key: str = Field(..., description="Base64-encoded 32-byte AES key")
+    # Encryption – set DATABASE_ENCRYPTION_KEY in Railway (base64 32 bytes)
+    database_encryption_key: str = Field(
+        default=""  # validated at runtime; empty means not configured
+    )
     telegram_session_encryption_key: Optional[str] = None
 
     # Telegram User Account (Telethon)
@@ -36,7 +41,7 @@ class Settings(BaseSettings):
     admin_bot_token: str = ""
     admin_telegram_ids: str = ""
 
-    # Channels (can be overridden via DB)
+    # Channels (can be overridden via DB / admin UI)
     source_channel_id: Optional[int] = None
     processing_channel_id: Optional[int] = None
     final_channel_id: Optional[int] = None
@@ -79,6 +84,8 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
+        if self.cors_origins.strip() == "*":
+            return ["*"]
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
@@ -91,12 +98,9 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"
 
-    @field_validator("database_encryption_key")
-    @classmethod
-    def validate_encryption_key(cls, v: str) -> str:
-        if not v:
-            raise ValueError("DATABASE_ENCRYPTION_KEY is required")
-        return v
+    @property
+    def encryption_configured(self) -> bool:
+        return bool(self.database_encryption_key and len(self.database_encryption_key) >= 16)
 
 
 @lru_cache
