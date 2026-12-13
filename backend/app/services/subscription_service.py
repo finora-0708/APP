@@ -171,6 +171,8 @@ class SubscriptionService:
             ("Premium", 50, 30, 3),
         ]
         existing = (await session.execute(select(Plan))).scalars().all()
+        if existing:
+            return  # plans are edited from the website: never overwrite them
         by_name = {p.name: p for p in existing}
         names = {w[0] for w in wanted}
         for name, price, days, order in wanted:

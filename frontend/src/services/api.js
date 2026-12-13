@@ -63,3 +63,16 @@ export const forceJoinMakeAdmin = () =>
   api.post("/automation/force-join/make-admin").then((r) => r.data);
 export const getLinks = () =>
   api.get("/automation/links").then((r) => r.data);
+
+export const botApi = {
+  getConfig: () => api.get("/bot-admin/config").then((r) => r.data),
+  saveConfig: (values) => api.put("/bot-admin/config", { values }).then((r) => r.data),
+  getMessages: () => api.get("/bot-admin/messages").then((r) => r.data),
+  saveMessage: (key, text) => api.put(`/bot-admin/messages/${key}`, { text }).then((r) => r.data),
+  getPlans: () => api.get("/bot-admin/plans").then((r) => r.data),
+  createPlan: (b) => api.post("/bot-admin/plans", b).then((r) => r.data),
+  updatePlan: (id, b) => api.put(`/bot-admin/plans/${id}`, b).then((r) => r.data),
+  deletePlan: (id) => api.delete(`/bot-admin/plans/${id}`).then((r) => r.data),
+  getUsers: (q = "") => api.get("/bot-admin/users", { params: { q } }).then((r) => r.data),
+  updateUser: (id, b) => api.put(`/bot-admin/users/${id}`, b).then((r) => r.data),
+};

@@ -5,6 +5,7 @@ const nav = [
   { to: "/telegram", label: "Telegram Account" },
   { to: "/automation", label: "Automation" },
   { to: "/payments", label: "Payments" },
+  { to: "/bot", label: "Bot Settings" },
   { to: "/plans", label: "Plans" },
   { to: "/system", label: "System" },
 ];
