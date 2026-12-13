@@ -51,6 +51,9 @@ URL_RE = re.compile(
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
 
 
+_RUN_LOCK = asyncio.Lock()
+
+
 class AutomationPipeline:
     def __init__(self):
         self.settings = get_settings()
@@ -223,6 +226,13 @@ class AutomationPipeline:
         (server-side, no re-upload). The bot records each file_id as it arrives."""
         from app.core.database import AsyncSessionLocal
 
+        async with AsyncSessionLocal() as s0:
+            rows0 = (
+                await s0.execute(select(MediaRecord).where(MediaRecord.generated_link_id == link_id))
+            ).scalars().all()
+            if rows0 and all(r.bot_file_id for r in rows0):
+                return  # already handed over (resumed post): do not forward the files again
+
         entity = await client.get_entity(bot_name)
         if not getattr(self, "_bot_started", False):
             await client.send_message(entity, "/start")
@@ -310,52 +320,66 @@ class AutomationPipeline:
 
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
-            proc_caption = self._fit_caption(self.clean_caption(caption, None).replace(url, "").strip(), url)
-            if image_path:
-                sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
-            else:
-                sent = await client.send_message(processing_channel_id, proc_caption)
-            post.processing_channel_message_id = sent.id
-            post.status = "published_processing"
-            await session.commit()
+            if post.processing_channel_message_id is None:  # not again after a restart / retry
+                proc_caption = self._fit_caption(self.clean_caption(caption, None).replace(url, "").strip(), url)
+                if image_path:
+                    sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
+                else:
+                    sent = await client.send_message(processing_channel_id, proc_caption)
+                post.processing_channel_message_id = sent.id
+                post.status = "published_processing"
+                await session.commit()
 
-            # 3. Download videos through the old bot
-            files = await handler.resolve_bot_and_download(client, url, job_dir / "media")
-            if not files:
-                raise ValueError("Old bot sent no media")
-            max_bytes = self.settings.max_media_size_mb * 1024 * 1024
-            for f in files:
-                if f["file_size"] > max_bytes:
-                    raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
-            post.status = "downloaded"
-            post.media_count = len(files)
-            await session.commit()
-
-            # 4. Upload to Storage channel
-            storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
-            if not storage_ids:
-                raise ValueError("Upload to storage channel produced no messages")
-            post.status = "uploaded"
-            await session.commit()
-
-            # 5. Collection link (storage message ids)
-            link = await self.create_collection_link(
-                session, post, storage_ids, len(storage_ids), storage_channel_id
-            )
-            for rec_file, mid in zip(files, storage_ids):
-                session.add(
-                    MediaRecord(
-                        source_post_id=post.id,
-                        generated_link_id=link.id,
-                        final_channel_id=storage_channel_id,
-                        final_message_id=mid,
-                        file_type=rec_file["file_type"],
-                        file_name=rec_file["file_name"],
-                        mime_type=rec_file.get("mime_type"),
-                        file_size=rec_file["file_size"],
-                        status="uploaded",
-                    )
+            # 3-5. Download from the old bot, upload to Storage, create the link.
+            #      Skipped when a previous (interrupted) run already stored this post.
+            link = (
+                await session.execute(
+                    select(GeneratedLink).where(
+                        GeneratedLink.source_post_id == post.id, GeneratedLink.status == "active"
+                    ).order_by(GeneratedLink.id.desc())
                 )
+            ).scalars().first()
+            if link is not None:
+                storage_ids = json.loads(link.final_channel_message_ids or "[]")
+            if link is None or not storage_ids:
+                link = None
+                # 3. Download videos through the old bot
+                files = await handler.resolve_bot_and_download(client, url, job_dir / "media")
+                if not files:
+                    raise ValueError("Old bot sent no media")
+                max_bytes = self.settings.max_media_size_mb * 1024 * 1024
+                for f in files:
+                    if f["file_size"] > max_bytes:
+                        raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
+                post.status = "downloaded"
+                post.media_count = len(files)
+                await session.commit()
+
+                # 4. Upload to Storage channel
+                storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
+                if not storage_ids:
+                    raise ValueError("Upload to storage channel produced no messages")
+                post.status = "uploaded"
+                await session.commit()
+
+                # 5. Collection link (storage message ids)
+                link = await self.create_collection_link(
+                    session, post, storage_ids, len(storage_ids), storage_channel_id
+                )
+                for rec_file, mid in zip(files, storage_ids):
+                    session.add(
+                        MediaRecord(
+                            source_post_id=post.id,
+                            generated_link_id=link.id,
+                            final_channel_id=storage_channel_id,
+                            final_message_id=mid,
+                            file_type=rec_file["file_type"],
+                            file_name=rec_file["file_name"],
+                            mime_type=rec_file.get("mime_type"),
+                            file_size=rec_file["file_size"],
+                            status="uploaded",
+                        )
+                    )
 
             # 5b. Hand the stored videos to the delivery bot (account forwards them,
             #     bot keeps their file_ids). The bot never writes to any channel.
@@ -471,6 +495,18 @@ class AutomationPipeline:
         """
         from sqlalchemy import func
 
+        async with _RUN_LOCK:  # never two runs at the same time
+            return await self._run_batch_locked(
+                session, source_channel_id, processing_channel_id, storage_channel_id,
+                final_channel_id, limit, only_new, make_admin, reset,
+            )
+
+    async def _run_batch_locked(
+        self, session, source_channel_id, processing_channel_id, storage_channel_id,
+        final_channel_id, limit, only_new, make_admin, reset,
+    ) -> Dict[str, Any]:
+        from sqlalchemy import func
+
         self._running = True
         if reset:
             progress.reset(limit or 0)
@@ -507,6 +543,8 @@ class AutomationPipeline:
                     messages.extend(m for m in got if m)
                 async for m in client.iter_messages(source_channel_id, reverse=True, min_id=max_done, limit=None):
                     messages.append(m)
+                # a failed post can be in both lists: process every post once
+                messages = list({m.id: m for m in messages}.values())
                 messages.sort(key=lambda m: m.id)
                 progress.update(posts_total=progress._state.get("posts_done", 0) + progress._state.get("posts_failed", 0) + len(messages))
             else:
