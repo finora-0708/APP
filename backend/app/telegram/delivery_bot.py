@@ -363,6 +363,7 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 .order_by(MediaRecord.final_message_id)
             )
         ).scalars().all()
+        protect = settings.protect_content
         sent = failed = 0
         sent_ids: list[int] = []
         last_error = ""
@@ -370,16 +371,17 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
             try:
                 if rec.bot_file_id:
                     if rec.bot_file_type == "video":
-                        m = await context.bot.send_video(msg.chat_id, rec.bot_file_id, supports_streaming=True)
+                        m = await context.bot.send_video(msg.chat_id, rec.bot_file_id, supports_streaming=True, protect_content=protect)
                     elif rec.bot_file_type == "photo":
-                        m = await context.bot.send_photo(msg.chat_id, rec.bot_file_id)
+                        m = await context.bot.send_photo(msg.chat_id, rec.bot_file_id, protect_content=protect)
                     else:
-                        m = await context.bot.send_document(msg.chat_id, rec.bot_file_id)
+                        m = await context.bot.send_document(msg.chat_id, rec.bot_file_id, protect_content=protect)
                 else:
                     m = await context.bot.copy_message(
                         chat_id=msg.chat_id,
                         from_chat_id=link.storage_channel_id,
                         message_id=rec.final_message_id,
+                        protect_content=protect,
                     )
                 sent += 1
                 sent_ids.append(m.message_id)
@@ -408,7 +410,11 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
             "❗️ <b>IMPORTANT</b> ❗️\n\n"
             f"These files will be deleted in <b>{settings.delivery_ttl_minutes} minutes</b> 🫥 "
             "(due to copyright issues).\n\n"
-            "Please forward them to your <b>Saved Messages</b> and download them there."
+            + (
+                "They are protected: forwarding, copying and saving are disabled."
+                if protect
+                else "Please forward them to your <b>Saved Messages</b> and download them there."
+            )
         )
         if used_free:
             note += f"\n\n🎟 Credits remaining: <b>{credits_left}</b>"
