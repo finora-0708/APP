@@ -247,6 +247,63 @@ async def make_bot_admin(db: AsyncSession = Depends(get_db)):
     return await AutomationPipeline().ensure_bot_admin(client, ids)
 
 
+class ForceJoinBody(BaseModel):
+    link: str = Field(..., description="t.me link, @username or channel link")
+    chat_id: str | None = Field(None, description="Numeric id (-100...) - needed for private invite links")
+    title: str | None = None
+
+
+def _parse_join(link: str, chat_id: str | None):
+    import re
+
+    link = link.strip()
+    if chat_id and re.fullmatch(r"-?\d+", chat_id.strip()):
+        ref = chat_id.strip()
+    else:
+        m = re.search(r"(?:t\.me/|telegram\.me/)([A-Za-z][A-Za-z0-9_]{3,})/?$", link) or re.fullmatch(
+            r"@?([A-Za-z][A-Za-z0-9_]{3,})", link
+        )
+        ref = "@" + m.group(1) if m else None
+    if link.startswith("@"):
+        link = "https://t.me/" + link[1:]
+    elif not link.startswith("http"):
+        link = "https://t.me/" + link.lstrip("/")
+    return link, ref
+
+
+@router.get("/force-join")
+async def list_force_join(db: AsyncSession = Depends(get_db)):
+    from app.models.force_join import ForceJoinChannel
+
+    rows = (await db.execute(select(ForceJoinChannel).order_by(ForceJoinChannel.id))).scalars().all()
+    return [
+        {"id": r.id, "link": r.link, "chat_ref": r.chat_ref, "title": r.title, "verifiable": bool(r.chat_ref)}
+        for r in rows
+    ]
+
+
+@router.post("/force-join")
+async def add_force_join(body: ForceJoinBody, db: AsyncSession = Depends(get_db)):
+    from app.models.force_join import ForceJoinChannel
+
+    link, ref = _parse_join(body.link, body.chat_id)
+    if not link or len(link) < 8:
+        raise HTTPException(400, "Please enter a valid channel link")
+    db.add(ForceJoinChannel(link=link, chat_ref=ref, title=(body.title or "").strip() or None))
+    await db.flush()
+    return {"ok": True, "verifiable": bool(ref)}
+
+
+@router.delete("/force-join/{item_id}")
+async def delete_force_join(item_id: int, db: AsyncSession = Depends(get_db)):
+    from app.models.force_join import ForceJoinChannel
+
+    row = await db.get(ForceJoinChannel, item_id)
+    if row:
+        await db.delete(row)
+    return {"ok": True}
+
+
 @router.post("/watch/start")
 async def watch_start():
     from app.automation import watcher

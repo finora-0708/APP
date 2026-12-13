@@ -53,5 +53,11 @@ export const watchStart = () =>
   api.post("/automation/watch/start").then((r) => r.data);
 export const watchStop = () =>
   api.post("/automation/watch/stop").then((r) => r.data);
+export const getForceJoin = () =>
+  api.get("/automation/force-join").then((r) => r.data);
+export const addForceJoin = (body) =>
+  api.post("/automation/force-join", body).then((r) => r.data);
+export const deleteForceJoin = (id) =>
+  api.delete(`/automation/force-join/${id}`).then((r) => r.data);
 export const getLinks = () =>
   api.get("/automation/links").then((r) => r.data);

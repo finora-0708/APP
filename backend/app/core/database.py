@@ -73,6 +73,8 @@ async def init_db() -> None:
         referral,
         coupon,
         automation,
+        sent_message,
+        force_join,
         delivery_log,
         system_log,
     )
