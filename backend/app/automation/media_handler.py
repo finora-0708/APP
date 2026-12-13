@@ -135,8 +135,22 @@ class MediaHandler:
         received: List[Message] = []
         done = asyncio.Event()
 
+        seen_ids: set = set()
+        seen_media: set = set()
+
+        def _media_key(m):
+            md = m.media
+            obj = getattr(md, "document", None) or getattr(md, "photo", None)
+            return (type(obj).__name__, getattr(obj, "id", None)) if obj is not None else None
+
         async def handler(event):
             if event.message and event.message.media:
+                key = _media_key(event.message)
+                if event.message.id in seen_ids or (key and key in seen_media):
+                    return  # same video delivered twice by the old bot: keep one
+                seen_ids.add(event.message.id)
+                if key:
+                    seen_media.add(key)
                 received.append(event.message)
                 # Simple heuristic: if album, wait a bit more; else mark done
                 if not getattr(event.message, "grouped_id", None):
