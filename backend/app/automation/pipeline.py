@@ -189,27 +189,59 @@ class AutomationPipeline:
         return result
 
     async def _get_cover(self, client: TelegramClient, message: Message, job_dir: Path) -> Optional[str]:
-        """Best image for a source post: photo, image document, or the video's thumbnail."""
-        try:
-            media = message.media
-            if isinstance(media, MessageMediaPhoto):
-                return await client.download_media(message, file=str(job_dir / "cover"))
-            if isinstance(media, MessageMediaDocument):
-                doc = media.document
-                mime = getattr(doc, "mime_type", "") or ""
-                if mime.startswith("image/"):
-                    return await client.download_media(message, file=str(job_dir / "cover"))
-                if getattr(doc, "thumbs", None):
-                    return await client.download_media(message, file=str(job_dir / "cover_thumb"), thumb=-1)
-            web = getattr(media, "webpage", None)
-            if web is not None and getattr(web, "photo", None):
-                return await client.download_media(web.photo, file=str(job_dir / "cover"))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
+        """The post's own image: photo, image document, or the video's thumbnail."""
+        self._cover_error = None
+        media = message.media
+        attempts = []
+        if isinstance(media, MessageMediaPhoto) or getattr(message, "photo", None):
+            attempts.append(("photo", dict(file=str(job_dir / "cover"))))
+        doc = getattr(media, "document", None) or getattr(message, "document", None)
+        if doc is not None:
+            if (getattr(doc, "mime_type", "") or "").startswith("image/"):
+                attempts.append(("image_doc", dict(file=str(job_dir / "cover"))))
+            attempts.append(("doc_thumb", dict(file=str(job_dir / "cover_thumb"), thumb=-1)))
+        web = getattr(media, "webpage", None)
+        if web is not None:
+            if getattr(web, "photo", None):
+                attempts.append(("web_photo", dict(target=web.photo, file=str(job_dir / "cover"))))
+            wdoc = getattr(web, "document", None)
+            if wdoc is not None and getattr(wdoc, "thumbs", None):
+                attempts.append(("web_doc_thumb", dict(target=wdoc, file=str(job_dir / "cover_thumb"), thumb=-1)))
+        for name, kw in attempts:
+            try:
+                target = kw.pop("target", message)
+                got = await client.download_media(target, **kw)
+                if got:
+                    return got
+                self._cover_error = f"{name}: nothing downloaded"
+            except Exception as exc:  # noqa: BLE001
+                self._cover_error = f"{name}: {exc}"
+                logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
+        if not attempts:
+            self._cover_error = f"no image in message (media={type(media).__name__ if media else None})"
         return None
 
-    async def _cover_from_neighbours(self, client, message: Message, source_channel_id: int, job_dir: Path) -> Optional[str]:
-        """The image is sometimes a separate message just before/after the link post."""
+    async def _album_images(self, client, message: Message, source_channel_id: int, job_dir: Path) -> List[str]:
+        """All photos of the album (same grouped_id) the message belongs to, in order."""
+        paths: List[str] = []
+        try:
+            gid = getattr(message, "grouped_id", None)
+            if not gid:
+                return paths
+            ids = [i for i in range(max(1, message.id - 10), message.id + 11)]
+            near = await client.get_messages(source_channel_id, ids=ids)
+            group = sorted((m for m in near if m and getattr(m, "grouped_id", None) == gid), key=lambda x: x.id)
+            for n, m in enumerate(group):
+                if isinstance(m.media, MessageMediaPhoto):
+                    got = await client.download_media(m, file=str(job_dir / f"album_{message.id}_{n}"))
+                    if got:
+                        paths.append(got)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("album_failed", message_id=message.id, error=str(exc))
+        return paths
+
+    async def _cover_from_neighbours(self, client, message: Message, source_channel_id: int, job_dir: Path) -> List[str]:
+        """The image(s) are sometimes separate messages just before/after the link post."""
         try:
             ids = [i for i in range(message.id - 3, message.id + 3) if i != message.id and i > 0]
             near = await client.get_messages(source_channel_id, ids=ids)
@@ -220,10 +252,15 @@ class AutomationPipeline:
                     continue  # that is another post's image
                 if message.date and m.date and abs((message.date - m.date).total_seconds()) > 120:
                     continue
-                return await client.download_media(m, file=str(job_dir / "cover_near"))
+                if getattr(m, "grouped_id", None):
+                    album = await self._album_images(client, m, source_channel_id, job_dir)
+                    if album:
+                        return album
+                got = await client.download_media(m, file=str(job_dir / "cover_near"))
+                return [got] if got else []
         except Exception as exc:  # noqa: BLE001
             logger.warning("cover_neighbour_failed", message_id=message.id, error=str(exc))
-        return None
+        return []
 
     async def _cover_from_storage(self, client, storage_channel_id: int, storage_ids: List[int], job_dir: Path) -> Optional[str]:
         """Last resort: a photo file or the video thumbnail of what was stored."""
@@ -339,27 +376,21 @@ class AutomationPipeline:
             await session.commit()
 
             # 1. Image of the source post (if any)
-            image_path = await self._get_cover(client, message, job_dir)
-            if not image_path and getattr(message, "grouped_id", None):
-                # album: the image may be another message of the same group
-                try:
-                    near = await client.get_messages(source_channel_id, ids=list(range(message.id - 9, message.id + 10)))
-                    for m in near:
-                        if m and getattr(m, "grouped_id", None) == message.grouped_id and isinstance(m.media, MessageMediaPhoto):
-                            image_path = await client.download_media(m, file=str(job_dir / "cover"))
-                            break
-                except Exception:  # noqa: BLE001
-                    pass
-
-            if not image_path:
-                image_path = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
+            images: List[str] = []
+            if getattr(message, "grouped_id", None):
+                images = await self._album_images(client, message, source_channel_id, job_dir)
+            if not images:
+                one = await self._get_cover(client, message, job_dir)
+                images = [one] if one else []
+            image_path = images[0] if images else None
 
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
             if post.processing_channel_message_id is None:  # not again after a restart / retry
                 proc_caption = self._fit_caption(self.clean_caption(caption, None).replace(url, "").strip(), url)
-                if image_path:
-                    sent = await client.send_file(processing_channel_id, image_path, caption=proc_caption)
+                if images:
+                    sent = await client.send_file(processing_channel_id, images if len(images) > 1 else images[0], caption=proc_caption)
+                    sent = sent[0] if isinstance(sent, list) else sent
                 else:
                     sent = await client.send_message(processing_channel_id, proc_caption)
                 post.processing_channel_message_id = sent.id
@@ -426,13 +457,13 @@ class AutomationPipeline:
 
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
-            if not image_path:
-                image_path = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
-            if not image_path:
-                image_path = await self._cover_from_storage(client, storage_channel_id, storage_ids, job_dir)
+            if not images:
+                one = await self._cover_from_storage(client, storage_channel_id, storage_ids, job_dir)
+                images = [one] if one else []
+            image_path = images[0] if images else None
             logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
             if not image_path:
-                progress.add_error(f"post #{message.id}: no image found, posted link only")
+                progress.add_error(f"post #{message.id}: no image found, posted link only ({getattr(self, '_cover_error', None)})")
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
@@ -445,9 +476,12 @@ class AutomationPipeline:
             if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
                 body = body[:699].rstrip() + "\u2026"
             final_caption = self._fit_caption(html.escape(body), tail)
-            if image_path:
-                # image + new link in ONE post
-                await client.send_file(final_channel_id, image_path, caption=final_caption, parse_mode="html")
+            if images:
+                # image(s) + new link in ONE post (an album keeps its caption)
+                await client.send_file(
+                    final_channel_id, images if len(images) > 1 else images[0],
+                    caption=final_caption, parse_mode="html",
+                )
             else:
                 await client.send_message(final_channel_id, final_caption, link_preview=False, parse_mode="html")
 
