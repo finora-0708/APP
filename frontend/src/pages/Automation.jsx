@@ -3,13 +3,15 @@ import {
   getChannels,
   getDialogs,
   saveChannels,
-  runAutomationBatch,
   getBatchStatus,
   checkStorage,
   makeBotAdmin,
   watchStart,
   watchStop,
   getLinks,
+  getForceJoin,
+  addForceJoin,
+  deleteForceJoin,
 } from "../services/api";
 
 const STAGES = {
@@ -59,7 +61,10 @@ export default function Automation() {
   const [processing, setProcessing] = useState("");
   const [storage, setStorage] = useState("");
   const [finalCh, setFinalCh] = useState("");
-  const [limit, setLimit] = useState(20);
+  const [joins, setJoins] = useState([]);
+  const [joinLink, setJoinLink] = useState("");
+  const [joinTitle, setJoinTitle] = useState("");
+  const [joinId, setJoinId] = useState("");
   const [msg, setMsg] = useState("");
   const [loadingDialogs, setLoadingDialogs] = useState(false);
   const [batch, setBatch] = useState(null);
@@ -175,13 +180,29 @@ export default function Automation() {
     }
   };
 
-  const run = async () => {
+  const loadJoins = () => getForceJoin().then(setJoins).catch(() => {});
+  useEffect(() => {
+    loadJoins();
+  }, []);
+  const addJoin = async () => {
     try {
-      const r = await runAutomationBatch(Number(limit));
-      setMsg("Batch started");
+      const r = await addForceJoin({ link: joinLink, title: joinTitle || null, chat_id: joinId || null });
+      setJoinLink("");
+      setJoinTitle("");
+      setJoinId("");
+      setMsg(
+        r.verifiable
+          ? "Channel added. Users must join it before using the bot."
+          : "Channel added, but its membership cannot be verified without a channel ID. The join button will still be shown."
+      );
+      loadJoins();
     } catch (e) {
       setMsg(e.response?.data?.detail || e.message);
     }
+  };
+  const removeJoin = async (id) => {
+    await deleteForceJoin(id);
+    loadJoins();
   };
 
   return (
@@ -190,9 +211,9 @@ export default function Automation() {
 
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
         <p className="text-sm text-slate-400">
-          Connected Telegram account se channels load karo, phir{" "}
+          Load the channels from the connected Telegram account, then select{" "}
           <strong className="text-slate-200">Source → Processing → Storage → Final</strong>{" "}
-          select karke Save karo.
+          and save them.
         </p>
         <button
           onClick={loadDialogs}
@@ -272,8 +293,8 @@ export default function Automation() {
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
         <p className="text-slate-400 text-xs uppercase">Auto mode</p>
         <p className="text-slate-300">
-          Last post tak chalata hai, phir naye post ka wait karta hai aur aate hi dobara chalu ho jaata hai
-          (redeploy ke baad bhi on rehta hai).
+          Runs continuously until the last post is processed, then waits for new posts and resumes automatically
+          when one arrives. It stays on after redeploys until you stop it.
         </p>
         <button
           onClick={toggleWatch}
@@ -290,21 +311,6 @@ export default function Automation() {
             {batch.watch.last_error ? <span className="text-red-300"> · {batch.watch.last_error}</span> : null}
           </p>
         )}
-      </div>
-
-      <div className="flex items-center gap-2">
-        <input
-          type="number"
-          className="w-24 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm"
-          value={limit}
-          onChange={(e) => setLimit(e.target.value)}
-        />
-        <button
-          onClick={run}
-          className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-sm font-medium"
-        >
-          Run Batch
-        </button>
       </div>
 
       {batch?.progress && (batch.running || batch.watch?.enabled || batch.progress.stage === "finished") && (
@@ -356,9 +362,57 @@ export default function Automation() {
         Check bot access to Storage
       </button>
 
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-3">
+        <p className="text-slate-400 text-xs uppercase">Required channels (force join)</p>
+        <p className="text-slate-300">
+          Users must join every channel listed here before they can use the delivery bot. Add the bot as an
+          admin in each channel so that it can verify membership.
+        </p>
+        <input
+          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm"
+          placeholder="Channel link, e.g. https://t.me/mychannel"
+          value={joinLink}
+          onChange={(e) => setJoinLink(e.target.value)}
+        />
+        <div className="flex gap-2">
+          <input
+            className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm"
+            placeholder="Button name (optional)"
+            value={joinTitle}
+            onChange={(e) => setJoinTitle(e.target.value)}
+          />
+          <input
+            className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm"
+            placeholder="Channel ID (private channels only)"
+            value={joinId}
+            onChange={(e) => setJoinId(e.target.value)}
+          />
+        </div>
+        <button
+          onClick={addJoin}
+          disabled={!joinLink.trim()}
+          className="rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-sm font-medium"
+        >
+          Add channel
+        </button>
+        {joins.length === 0 && <p className="text-slate-500">No required channels yet.</p>}
+        {joins.map((j) => (
+          <div key={j.id} className="flex items-center justify-between rounded-lg border border-slate-800 p-2">
+            <span className="break-all">
+              {j.title ? `${j.title} · ` : ""}
+              {j.link}
+              {!j.verifiable && <span className="text-amber-300"> · not verifiable</span>}
+            </span>
+            <button className="text-xs text-red-300 underline ml-2" onClick={() => removeJoin(j.id)}>
+              remove
+            </button>
+          </div>
+        ))}
+      </div>
+
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-sm space-y-2">
         <p className="text-slate-400 text-xs uppercase">Generated links ({links.length})</p>
-        {links.length === 0 && <p className="text-slate-500">Abhi koi link generate nahi hua.</p>}
+        {links.length === 0 && <p className="text-slate-500">No links have been generated yet.</p>}
         <div className="space-y-2 max-h-96 overflow-auto">
           {links.map((l) => (
             <div key={l.collection_id} className="rounded-lg border border-slate-800 p-2">

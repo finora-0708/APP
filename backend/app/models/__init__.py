@@ -12,6 +12,8 @@ from app.models.referral import Referral
 from app.models.coupon import Coupon, CouponRedemption
 from app.models.automation import AutomationSettings, AutomationJob
 from app.models.delivery_log import DeliveryLog
+from app.models.sent_message import SentMessage
+from app.models.force_join import ForceJoinChannel
 from app.models.system_log import SystemLog
 
 __all__ = [

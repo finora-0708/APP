@@ -45,7 +45,7 @@ async def _save_flag(value: bool) -> None:
 async def flag_enabled() -> bool:
     async with AsyncSessionLocal() as s:
         row = (await s.execute(select(AutomationSettings).where(AutomationSettings.key == FLAG_KEY))).scalar_one_or_none()
-        return bool(row and row.value == "1")
+        return True if row is None else row.value == "1"  # default ON
 
 
 async def _channels() -> Dict[str, int]:

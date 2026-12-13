@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     default_free_executions: int = 3
     referral_reward_credits: int = 3
     upi_id: str = ""
+    delivery_ttl_minutes: int = 30
     upi_payee_name: str = ""
     subscription_check_interval_minutes: int = 15
 
