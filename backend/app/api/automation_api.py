@@ -271,15 +271,52 @@ def _parse_join(link: str, chat_id: str | None):
     return link, ref
 
 
+def _ref(chat_ref: str):
+    import re
+
+    return int(chat_ref) if re.fullmatch(r"-?\d+", chat_ref) else chat_ref
+
+
+async def _bot_admin_status(chat_ref: Optional[str]) -> Dict[str, Any]:
+    """Is the delivery bot an admin of this channel? (needed to verify memberships)"""
+    from telegram import Bot
+
+    if not chat_ref:
+        return {"bot_admin": None, "bot_status": None, "bot_error": "Channel ID needed to check"}
+    token = get_settings().delivery_bot_token
+    if not token:
+        return {"bot_admin": False, "bot_status": None, "bot_error": "DELIVERY_BOT_TOKEN not set"}
+    try:
+        bot = Bot(token)
+        me = await bot.get_me()
+        m = await bot.get_chat_member(_ref(chat_ref), me.id)
+        return {"bot_admin": m.status in ("administrator", "creator"), "bot_status": m.status, "bot_error": None}
+    except Exception as e:  # noqa: BLE001
+        return {"bot_admin": False, "bot_status": None, "bot_error": str(e)[:160]}
+
+
+async def _make_bot_admin(db: AsyncSession, refs: List[str]) -> Dict[str, str]:
+    from app.automation.pipeline import AutomationPipeline
+
+    try:
+        client = await _cm().ensure_connected(db)
+    except Exception as e:  # noqa: BLE001
+        return {r: f"Telegram account not connected: {e}" for r in refs}
+    return await AutomationPipeline().ensure_bot_admin(client, [_ref(r) for r in refs])
+
+
 @router.get("/force-join")
 async def list_force_join(db: AsyncSession = Depends(get_db)):
     from app.models.force_join import ForceJoinChannel
 
     rows = (await db.execute(select(ForceJoinChannel).order_by(ForceJoinChannel.id))).scalars().all()
-    return [
-        {"id": r.id, "link": r.link, "chat_ref": r.chat_ref, "title": r.title, "verifiable": bool(r.chat_ref)}
-        for r in rows
-    ]
+    out = []
+    for r in rows:
+        out.append(
+            {"id": r.id, "link": r.link, "chat_ref": r.chat_ref, "title": r.title,
+             "verifiable": bool(r.chat_ref), **(await _bot_admin_status(r.chat_ref))}
+        )
+    return out
 
 
 @router.post("/force-join")
@@ -291,7 +328,25 @@ async def add_force_join(body: ForceJoinBody, db: AsyncSession = Depends(get_db)
         raise HTTPException(400, "Please enter a valid channel link")
     db.add(ForceJoinChannel(link=link, chat_ref=ref, title=(body.title or "").strip() or None))
     await db.flush()
-    return {"ok": True, "verifiable": bool(ref)}
+    status = await _bot_admin_status(ref)
+    made = None
+    if ref and not status["bot_admin"]:
+        # try to promote the bot with the connected account, then re-check
+        made = (await _make_bot_admin(db, [ref])).get(ref)
+        status = await _bot_admin_status(ref)
+    return {"ok": True, "verifiable": bool(ref), **status, "make_admin_result": made}
+
+
+@router.post("/force-join/make-admin")
+async def force_join_make_admin(db: AsyncSession = Depends(get_db)):
+    """Make the delivery bot admin in every required channel (via the connected account)."""
+    from app.models.force_join import ForceJoinChannel
+
+    rows = (await db.execute(select(ForceJoinChannel))).scalars().all()
+    refs = [r.chat_ref for r in rows if r.chat_ref]
+    if not refs:
+        return {"results": {}}
+    return {"results": await _make_bot_admin(db, refs)}
 
 
 @router.delete("/force-join/{item_id}")

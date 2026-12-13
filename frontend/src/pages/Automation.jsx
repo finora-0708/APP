@@ -12,6 +12,7 @@ import {
   getForceJoin,
   addForceJoin,
   deleteForceJoin,
+  forceJoinMakeAdmin,
 } from "../services/api";
 
 const STAGES = {
@@ -191,10 +192,21 @@ export default function Automation() {
       setJoinTitle("");
       setJoinId("");
       setMsg(
-        r.verifiable
-          ? "Channel added. Users must join it before using the bot."
-          : "Channel added, but its membership cannot be verified without a channel ID. The join button will still be shown."
+        !r.verifiable
+          ? "Channel added, but its membership cannot be verified without a channel ID. The join button will still be shown."
+          : r.bot_admin
+          ? "Channel added. The bot is an admin there, so membership will be verified."
+          : `Channel added, but the bot is NOT an admin there yet (${r.make_admin_result || r.bot_error || "unknown"}). Add the bot as admin, then press "Make bot admin".`
       );
+      loadJoins();
+    } catch (e) {
+      setMsg(e.response?.data?.detail || e.message);
+    }
+  };
+  const makeJoinAdmin = async () => {
+    try {
+      const r = await forceJoinMakeAdmin();
+      setMsg(Object.entries(r.results).map(([k, v]) => `${k}: ${v}`).join("\n") || "No channels to update");
       loadJoins();
     } catch (e) {
       setMsg(e.response?.data?.detail || e.message);
@@ -395,13 +407,25 @@ export default function Automation() {
         >
           Add channel
         </button>
+        <button
+          onClick={makeJoinAdmin}
+          className="ml-2 rounded-lg bg-slate-700 hover:bg-slate-600 px-4 py-2 text-sm font-medium"
+        >
+          Make bot admin in these channels
+        </button>
         {joins.length === 0 && <p className="text-slate-500">No required channels yet.</p>}
         {joins.map((j) => (
           <div key={j.id} className="flex items-center justify-between rounded-lg border border-slate-800 p-2">
             <span className="break-all">
               {j.title ? `${j.title} · ` : ""}
               {j.link}
-              {!j.verifiable && <span className="text-amber-300"> · not verifiable</span>}
+              {!j.verifiable ? (
+                <span className="text-amber-300"> · cannot verify (add channel ID)</span>
+              ) : j.bot_admin ? (
+                <span className="text-emerald-300"> · bot is admin</span>
+              ) : (
+                <span className="text-red-300"> · bot is not admin{j.bot_error ? ` (${j.bot_error})` : ""}</span>
+              )}
             </span>
             <button className="text-xs text-red-300 underline ml-2" onClick={() => removeJoin(j.id)}>
               remove
