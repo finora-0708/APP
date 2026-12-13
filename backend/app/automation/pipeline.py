@@ -208,6 +208,39 @@ class AutomationPipeline:
             logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
         return None
 
+    async def _cover_from_neighbours(self, client, message: Message, source_channel_id: int, job_dir: Path) -> Optional[str]:
+        """The image is sometimes a separate message just before/after the link post."""
+        try:
+            ids = [i for i in range(message.id - 3, message.id + 3) if i != message.id and i > 0]
+            near = await client.get_messages(source_channel_id, ids=ids)
+            for m in sorted((x for x in near if x), key=lambda x: abs(x.id - message.id)):
+                if not isinstance(m.media, MessageMediaPhoto):
+                    continue
+                if self.extract_url_from_message(m):
+                    continue  # that is another post's image
+                if message.date and m.date and abs((message.date - m.date).total_seconds()) > 120:
+                    continue
+                return await client.download_media(m, file=str(job_dir / "cover_near"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("cover_neighbour_failed", message_id=message.id, error=str(exc))
+        return None
+
+    async def _cover_from_storage(self, client, storage_channel_id: int, storage_ids: List[int], job_dir: Path) -> Optional[str]:
+        """Last resort: a photo file or the video thumbnail of what was stored."""
+        try:
+            got = await client.get_messages(storage_channel_id, ids=list(storage_ids))
+            for m in got:
+                if not m or not m.media:
+                    continue
+                if isinstance(m.media, MessageMediaPhoto):
+                    return await client.download_media(m, file=str(job_dir / "cover_storage"))
+                doc = getattr(m.media, "document", None)
+                if doc is not None and getattr(doc, "thumbs", None):
+                    return await client.download_media(m, file=str(job_dir / "cover_storage_thumb"), thumb=-1)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("cover_storage_failed", error=str(exc))
+        return None
+
     @staticmethod
     def _fit_caption(body: str, link_line: str, limit: int = 1000) -> str:
         """Telegram caps captions at 1024 chars; always keep the new link."""
@@ -318,6 +351,9 @@ class AutomationPipeline:
                 except Exception:  # noqa: BLE001
                     pass
 
+            if not image_path:
+                image_path = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
+
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
             if post.processing_channel_message_id is None:  # not again after a restart / retry
@@ -390,6 +426,13 @@ class AutomationPipeline:
 
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
+            if not image_path:
+                image_path = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
+            if not image_path:
+                image_path = await self._cover_from_storage(client, storage_channel_id, storage_ids, job_dir)
+            logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
+            if not image_path:
+                progress.add_error(f"post #{message.id}: no image found, posted link only")
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
