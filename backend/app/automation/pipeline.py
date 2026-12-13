@@ -189,23 +189,36 @@ class AutomationPipeline:
         return result
 
     async def _get_cover(self, client: TelegramClient, message: Message, job_dir: Path) -> Optional[str]:
-        """Best image for a source post: photo, image document, or the video's thumbnail."""
-        try:
-            media = message.media
-            if isinstance(media, MessageMediaPhoto):
-                return await client.download_media(message, file=str(job_dir / "cover"))
-            if isinstance(media, MessageMediaDocument):
-                doc = media.document
-                mime = getattr(doc, "mime_type", "") or ""
-                if mime.startswith("image/"):
-                    return await client.download_media(message, file=str(job_dir / "cover"))
-                if getattr(doc, "thumbs", None):
-                    return await client.download_media(message, file=str(job_dir / "cover_thumb"), thumb=-1)
-            web = getattr(media, "webpage", None)
-            if web is not None and getattr(web, "photo", None):
-                return await client.download_media(web.photo, file=str(job_dir / "cover"))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
+        """The post's own image: photo, image document, or the video's thumbnail."""
+        self._cover_error = None
+        media = message.media
+        attempts = []
+        if isinstance(media, MessageMediaPhoto) or getattr(message, "photo", None):
+            attempts.append(("photo", dict(file=str(job_dir / "cover"))))
+        doc = getattr(media, "document", None) or getattr(message, "document", None)
+        if doc is not None:
+            if (getattr(doc, "mime_type", "") or "").startswith("image/"):
+                attempts.append(("image_doc", dict(file=str(job_dir / "cover"))))
+            attempts.append(("doc_thumb", dict(file=str(job_dir / "cover_thumb"), thumb=-1)))
+        web = getattr(media, "webpage", None)
+        if web is not None:
+            if getattr(web, "photo", None):
+                attempts.append(("web_photo", dict(target=web.photo, file=str(job_dir / "cover"))))
+            wdoc = getattr(web, "document", None)
+            if wdoc is not None and getattr(wdoc, "thumbs", None):
+                attempts.append(("web_doc_thumb", dict(target=wdoc, file=str(job_dir / "cover_thumb"), thumb=-1)))
+        for name, kw in attempts:
+            try:
+                target = kw.pop("target", message)
+                got = await client.download_media(target, **kw)
+                if got:
+                    return got
+                self._cover_error = f"{name}: nothing downloaded"
+            except Exception as exc:  # noqa: BLE001
+                self._cover_error = f"{name}: {exc}"
+                logger.warning("cover_download_failed", message_id=message.id, error=str(exc))
+        if not attempts:
+            self._cover_error = f"no image in message (media={type(media).__name__ if media else None})"
         return None
 
     async def _album_images(self, client, message: Message, source_channel_id: int, job_dir: Path) -> List[str]:
@@ -369,8 +382,6 @@ class AutomationPipeline:
             if not images:
                 one = await self._get_cover(client, message, job_dir)
                 images = [one] if one else []
-            if not images:
-                images = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
             image_path = images[0] if images else None
 
             # 2. Processing channel: image + detected old link
@@ -447,14 +458,12 @@ class AutomationPipeline:
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
             if not images:
-                images = await self._cover_from_neighbours(client, message, source_channel_id, job_dir)
-            if not images:
                 one = await self._cover_from_storage(client, storage_channel_id, storage_ids, job_dir)
                 images = [one] if one else []
             image_path = images[0] if images else None
             logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
             if not image_path:
-                progress.add_error(f"post #{message.id}: no image found, posted link only")
+                progress.add_error(f"post #{message.id}: no image found, posted link only ({getattr(self, '_cover_error', None)})")
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
