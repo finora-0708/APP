@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     referral_reward_credits: int = 3
     upi_id: str = ""
     delivery_ttl_minutes: int = 30
+    support_bot_username: str = "Kfc_corn_chat_bot"  # "Powered By" link + Help > Contact Support
     protect_content: bool = True  # block forward/copy/save of delivered files
     upi_payee_name: str = ""
     subscription_check_interval_minutes: int = 15

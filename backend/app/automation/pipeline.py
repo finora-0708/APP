@@ -369,10 +369,11 @@ class AutomationPipeline:
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
+            sup = get_settings().support_bot_username.lstrip("@")
             n_files = len(storage_ids)
             tail = (
                 f'Download {n_files} File{"s" if n_files != 1 else ""} [ <a href="{new_link}">Click \u2714\ufe0f</a> ]'
-                f"\n\n\u26a1\ufe0f Powered By: @{bot_name.lstrip('@')}"
+                f'\n\n\u26a1\ufe0f Powered By: <a href="https://t.me/{sup}">@{sup}</a>'
             )
             if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
                 body = body[:699].rstrip() + "\u2026"
