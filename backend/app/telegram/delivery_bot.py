@@ -2,7 +2,7 @@
 
 Reply-keyboard menu: Wallet, Refer & Earn, Premium, My Plan, Help.
 /start <collection_id> delivers the stored files; they are auto-deleted after
-settings.delivery_ttl_minutes. /start ref_<code> registers a referral.
+the admin-set delivery TTL. /start ref_<code> registers a referral.
 All user-facing text is rendered in Unicode small caps via sc().
 """
 
@@ -46,6 +46,7 @@ from app.models.subscription import Plan
 from app.models.telegram_account import TelegramAccount
 from app.models.user import User
 from app.services.payment_service import PaymentService
+from app.services import runtime_config as rc
 from app.services.referral_service import ReferralService
 from app.services.subscription_service import SubscriptionService
 from app.services.user_service import UserService
@@ -158,6 +159,13 @@ async def _missing_channels(context, user_id: int):
 async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Returns True when the user may continue; otherwise asks them to join every required channel."""
     tg = update.effective_user
+    async with AsyncSessionLocal() as session:
+        blocked = (
+            await session.execute(select(User.is_blocked).where(User.telegram_id == tg.id))
+        ).scalar()
+    if blocked:
+        await _reply(update.effective_message, "🚫 Your access has been blocked. Please contact support.")
+        return False
     missing = await _missing_channels(context, tg.id)
     if not missing:
         return True
@@ -169,8 +177,7 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     rows.append([InlineKeyboardButton(sc("✅ I Have Joined"), callback_data="joined:check")])
     await _reply(
         update.effective_message,
-        "🔒 <b>Access Restricted</b>\n\nTo use this bot, please join the channel(s) below, "
-        "then tap <b>I Have Joined</b>.",
+        await rc.render("access_restricted"),
         reply_markup=InlineKeyboardMarkup(rows),
     )
     return False
@@ -218,7 +225,7 @@ async def _wallet_text(session, user: User) -> str:
         "",
         f"🎟 Available credits: <b>{user.free_executions_remaining}</b>",
         f"✅ Links opened: <b>{user.free_executions_used}</b>",
-        f"👥 Friends invited: <b>{refs}</b> (+{settings.referral_reward_credits} credits each)",
+        f"👥 Friends invited: <b>{refs}</b> (+{await rc.get_cfg("referral_reward_credits")} credits each)",
     ]
     if sub:
         lines.append(f"👑 Premium active until <b>{sub.expires_at:%d %b %Y}</b> (unlimited links)")
@@ -228,10 +235,10 @@ async def _wallet_text(session, user: User) -> str:
     return "\n".join(lines)
 
 
-async def _record_sent(chat_id: int, message_ids: list[int]) -> None:
+async def _record_sent(chat_id: int, message_ids: list[int], ttl_minutes: int = 30) -> None:
     if not message_ids:
         return
-    when = datetime.now(timezone.utc) + timedelta(minutes=settings.delivery_ttl_minutes)
+    when = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
     async with AsyncSessionLocal() as s:
         s.add_all([SentMessage(chat_id=chat_id, message_id=m, delete_at=when) for m in message_ids])
         await s.commit()
@@ -292,15 +299,13 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await _send(
                     context.bot, referrer_tg,
-                    "🎉 <b>New referral!</b>\nA friend joined using your link.\n"
-                    f"💰 +{settings.referral_reward_credits} credits were added to your wallet.",
+                    await rc.render("referral_reward", reward=(await rc.get_cfg("referral_reward_credits"))),
                 )
             except Exception:  # noqa: BLE001
                 pass
         await _reply(
             msg,
-            f"👋 <b>Welcome!</b>\nYou have 🎟 <b>{credits}</b> free credits.\n"
-            "Open a channel link to receive your files. Use the menu below.",
+            await rc.render("referral_welcome", credits=credits),
             reply_markup=main_menu(),
         )
         return
@@ -312,10 +317,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await session.commit()
         await _reply(
             msg,
-            f"👋 <b>Welcome, {raw(html.escape(tg.first_name or 'there'))}!</b>\n\n"
-            f"🎟 Available credits: <b>{credits}</b>\n"
-            "Open a link from our channel and your files will be delivered here.\n\n"
-            "Use the menu below to manage your wallet, referrals and premium plan.",
+            await rc.render("welcome", name=html.escape(tg.first_name or "there"), credits=credits),
             reply_markup=main_menu(),
         )
         return
@@ -336,7 +338,7 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
         )
         link = res.scalar_one_or_none()
         if link is None or not link.storage_channel_id:
-            await _reply(msg, "❌ This link is invalid or has expired.", reply_markup=main_menu())
+            await _reply(msg, await rc.render("invalid_link"), reply_markup=main_menu())
             await session.commit()
             return
 
@@ -349,9 +351,7 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await session.commit()
             await _reply(
                 msg,
-                "😕 <b>You are out of credits.</b>\n\n"
-                f"🎁 Invite a friend and earn +{settings.referral_reward_credits} credits.\n"
-                "👑 Or upgrade to Premium for unlimited links.\n\nChoose an option below.",
+                await rc.render("out_of_credits", reward=(await rc.get_cfg("referral_reward_credits"))),
                 reply_markup=main_menu(),
             )
             return
@@ -363,7 +363,8 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
                 .order_by(MediaRecord.final_message_id)
             )
         ).scalars().all()
-        protect = settings.protect_content
+        cfg = await rc.get_config()
+        protect = cfg["protect_content"]
         sent = failed = 0
         sent_ids: list[int] = []
         last_error = ""
@@ -404,24 +405,24 @@ async def deliver_collection(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await session.commit()
 
     if sent:
-        await _record_sent(msg.chat_id, sent_ids)
-        note = (
-            f"✅ <b>{sent} file{'s' if sent != 1 else ''} sent successfully!</b>\n\n"
-            "❗️ <b>IMPORTANT</b> ❗️\n\n"
-            f"These files will be deleted in <b>{settings.delivery_ttl_minutes} minutes</b> 🫥 "
-            "(due to copyright issues).\n\n"
-            + (
-                "They are protected: forwarding, copying and saving are disabled."
-                if protect
-                else "Please forward them to your <b>Saved Messages</b> and download them there."
-            )
+        await _record_sent(msg.chat_id, sent_ids, cfg["delivery_ttl_minutes"])
+        extra = (
+            "They are protected: forwarding, copying and saving are disabled."
+            if protect
+            else "Please forward them to your <b>Saved Messages</b> and download them there."
+        )
+        note = await rc.render(
+            "delivery_success",
+            files=f"{sent} file{'s' if sent != 1 else ''}",
+            minutes=cfg["delivery_ttl_minutes"],
+            note=extra,
         )
         if used_free:
             note += f"\n\n🎟 Credits remaining: <b>{credits_left}</b>"
         await _reply(msg, note, reply_markup=main_menu())
     else:
         await _reply(
-            msg, "⚠️ We could not deliver your files right now. Please try again shortly.",
+            msg, await rc.render("delivery_failed"),
             reply_markup=main_menu(),
         )
         for admin_id in settings.admin_ids:
@@ -459,7 +460,7 @@ async def show_refer(update, context):
     await _reply(
         update.effective_message,
         "🎁 <b>Refer & Earn</b>\n\n"
-        f"Earn <b>+{settings.referral_reward_credits} credits</b> for every friend who joins through your link.\n\n"
+        f"Earn <b>+{await rc.get_cfg("referral_reward_credits")} credits</b> for every friend who joins through your link.\n\n"
         f"🔗 Your referral link:\n<code>{link}</code>\n\n"
         f"👥 Invited: <b>{stats['total_invitations']}</b>\n"
         f"🎉 Rewarded: <b>{stats['successful_rewards']}</b>",
@@ -500,18 +501,13 @@ async def show_myplan(update, context):
 @gated
 async def show_help(update, context):
     context.user_data.pop("state", None)
+    cfg = await rc.get_config()
     await _reply(
         update.effective_message,
-        "❓ <b>Help</b>\n\n"
-        "1️⃣ Open a link from our channel to receive your files here.\n"
-        f"2️⃣ Every new user starts with {settings.default_free_executions} free credits 🎟\n"
-        f"3️⃣ Invite friends and earn +{settings.referral_reward_credits} credits each 🎁\n"
-        "4️⃣ Upgrade to 👑 Premium for unlimited links, paid via UPI.\n\n"
-        "After paying, send your UTR number. Your plan activates as soon as an admin approves it ✅\n\n"
-        "Having a problem? Tap <b>Contact Support</b> below and message us.",
+        await rc.render("help", free=settings.default_free_executions, reward=cfg["referral_reward_credits"]),
         reply_markup=main_menu(),
     )
-    sup = settings.support_bot_username.lstrip("@")
+    sup = cfg["support_bot_username"].lstrip("@")
     await _reply(
         update.effective_message,
         "💬 <b>Need help?</b> We reply as soon as possible.",
@@ -527,19 +523,22 @@ async def show_plans(update, context):
         plans = await SubscriptionService().list_plans(session)
     context.user_data["state"] = "choose_plan"
     context.user_data["plans"] = {plan_label(p, i): p.id for i, p in enumerate(plans)}
-    lines = ["👑 <b>Premium Plans</b>", "", "♾ Unlimited links for the full plan period", ""]
+    lines = [await rc.render("plans_header"), ""]
     for i, p in enumerate(plans):
         lines.append(f"{PLAN_COLORS[i % len(PLAN_COLORS)]} <b>₹{int(p.price)}</b> for {p.duration_days} days")
+        for b in (p.description or "").splitlines():
+            if b.strip() and not b.startswith("₹"):
+                lines.append(f"   ✔️ {raw(html.escape(b.strip()))}")
     lines += ["", "Select a plan below."]
     await _reply(update.effective_message, "\n".join(lines), reply_markup=plans_menu(plans))
 
 
-def _upi_qr(amount: int, plan_name: str) -> Optional[io.BytesIO]:
+def _upi_qr(amount: int, plan_name: str, upi_id: str, payee: str) -> Optional[io.BytesIO]:
     try:
         import qrcode
 
         uri = (
-            f"upi://pay?pa={quote(settings.upi_id)}&pn={quote(settings.upi_payee_name or 'Payee')}"
+            f"upi://pay?pa={quote(upi_id)}&pn={quote(payee or 'Payee')}"
             f"&am={amount}.00&cu=INR&tn={quote('Premium ' + plan_name)}"
         )
         img = qrcode.make(uri, box_size=10, border=3)
@@ -561,19 +560,20 @@ async def choose_plan(update, context, plan_id: int):
     context.user_data["state"] = "await_paid"
     context.user_data["plan_id"] = plan.id
     msg = update.effective_message
-    if not settings.upi_id:
+    cfg = await rc.get_config()
+    if not cfg["upi_id"]:
         await _reply(msg, "⚠️ Payments are not configured yet. Please contact the admin.", reply_markup=main_menu())
         return
     amount = int(plan.price)
-    payee = settings.upi_payee_name
+    payee = cfg["upi_payee_name"]
     caption = (
         f"💳 <b>Payment: ₹{amount} for {plan.duration_days} days</b>\n\n"
         f"1️⃣ Scan the QR code with any UPI app. The amount ₹{amount} is pre-filled.\n"
-        f"🏦 UPI ID: <code>{html.escape(settings.upi_id)}</code>\n"
+        f"🏦 UPI ID: <code>{html.escape(cfg["upi_id"])}</code>\n"
         + (f"👤 Name: {raw(html.escape(payee))}\n" if payee else "")
         + "\n2️⃣ After paying, tap <b>I Have Paid</b> and send your UTR / transaction ID."
     )
-    qr = _upi_qr(amount, plan.name)
+    qr = _upi_qr(amount, plan.name, cfg["upi_id"], payee)
     if qr:
         await msg.reply_photo(qr, caption=sc(caption), parse_mode=ParseMode.HTML, reply_markup=pay_menu())
     else:
@@ -608,7 +608,7 @@ async def submit_utr(update, context, utr: str):
     context.user_data.pop("plan_id", None)
     await _reply(
         msg,
-        "⏳ <b>Payment request received.</b>\nYour plan will be activated as soon as an admin approves it ✅",
+        await rc.render("payment_received"),
         reply_markup=main_menu(),
     )
     kb = InlineKeyboardMarkup(
@@ -657,8 +657,7 @@ async def on_pay_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await _send(
                 context.bot, user_tg,
-                "🎉 <b>Payment approved.</b> Your Premium plan is now active with unlimited links." if action == "ok"
-                else "❌ <b>Payment rejected.</b> Please retry with a valid UTR or contact the admin.",
+                await rc.render("payment_approved" if action == "ok" else "payment_rejected"),
                 reply_markup=main_menu(),
             )
         except Exception:  # noqa: BLE001

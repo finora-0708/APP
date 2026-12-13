@@ -18,7 +18,7 @@ logger = get_logger(__name__)
 settings = get_settings()
 
 # Configurable defaults (can be moved to AutomationSettings later)
-FREE_EXECUTIONS_PER_REFERRAL = settings.referral_reward_credits  # 3 credits per referral
+
 
 
 class ReferralService:
@@ -56,6 +56,9 @@ class ReferralService:
         if existing.scalar_one_or_none():
             return None
 
+        from app.services.runtime_config import get_cfg
+
+        reward_credits = await get_cfg("referral_reward_credits")
         ref = Referral(
             referrer_id=referrer.id,
             referred_id=new_user.id,
@@ -64,14 +67,14 @@ class ReferralService:
         session.add(ref)
         new_user.referred_by_id = referrer.id
         # Wallet credit is given immediately when the invited user joins
-        referrer.free_executions_remaining += FREE_EXECUTIONS_PER_REFERRAL
+        referrer.free_executions_remaining += reward_credits
         ref.status = "rewarded"
         ref.reward_type = "free_executions"
-        ref.reward_value = FREE_EXECUTIONS_PER_REFERRAL
+        ref.reward_value = reward_credits
         ref.rewarded_at = datetime.now(timezone.utc)
         await session.flush()
         logger.info("referral_rewarded", referrer=referrer.id, referred=new_user.id,
-                    credits=FREE_EXECUTIONS_PER_REFERRAL)
+                    credits=reward_credits)
         return ref
 
     async def reward_eligible(
@@ -92,16 +95,19 @@ class ReferralService:
         if not referrer:
             return None
 
-        referrer.free_executions_remaining += FREE_EXECUTIONS_PER_REFERRAL
+        from app.services.runtime_config import get_cfg
+
+        reward_credits = await get_cfg("referral_reward_credits")
+        referrer.free_executions_remaining += reward_credits
         ref.status = "rewarded"
         ref.reward_type = "free_executions"
-        ref.reward_value = FREE_EXECUTIONS_PER_REFERRAL
+        ref.reward_value = reward_credits
         ref.rewarded_at = datetime.now(timezone.utc)
         await session.flush()
         logger.info(
             "referral_rewarded",
             referrer=referrer.id,
-            reward=FREE_EXECUTIONS_PER_REFERRAL,
+            reward=reward_credits,
         )
         return ref
 
