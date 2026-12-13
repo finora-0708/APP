@@ -19,6 +19,7 @@ When someone opens the new link, the delivery bot copies the videos from Storage
 
 from __future__ import annotations
 
+import html
 import asyncio
 import json
 import re
@@ -368,12 +369,19 @@ class AutomationPipeline:
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
             body = self.clean_caption(caption, None)
             body = body.replace(url, "").strip()
-            final_caption = self._fit_caption(body, f"\U0001F449 {new_link}")
+            n_files = len(storage_ids)
+            tail = (
+                f'Download {n_files} File{"s" if n_files != 1 else ""} [ <a href="{new_link}">Click \u2714\ufe0f</a> ]'
+                f"\n\n\u26a1\ufe0f Powered By: @{bot_name.lstrip('@')}"
+            )
+            if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
+                body = body[:699].rstrip() + "\u2026"
+            final_caption = self._fit_caption(html.escape(body), tail)
             if image_path:
                 # image + new link in ONE post
-                await client.send_file(final_channel_id, image_path, caption=final_caption)
+                await client.send_file(final_channel_id, image_path, caption=final_caption, parse_mode="html")
             else:
-                await client.send_message(final_channel_id, final_caption, link_preview=False)
+                await client.send_message(final_channel_id, final_caption, link_preview=False, parse_mode="html")
 
             post.status = "completed"
             post.completed_at = datetime.now(timezone.utc)
