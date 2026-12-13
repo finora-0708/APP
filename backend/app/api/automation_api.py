@@ -413,3 +413,33 @@ async def list_links(limit: int = 100, db: AsyncSession = Depends(get_db)):
             }
         )
     return {"count": len(out), "links": out}
+
+
+@router.get("/debug-post/{message_id}")
+async def debug_post(message_id: int, db: AsyncSession = Depends(get_db)):
+    """What does a source post (and its neighbours) look like? Used to find why no image is found."""
+    row = (
+        await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source"))
+    ).scalar_one_or_none()
+    if not row:
+        raise HTTPException(400, "Source channel not selected")
+    client = await _cm().ensure_connected(db)
+    out = []
+    ids = list(range(max(1, message_id - 4), message_id + 5))
+    for m in await client.get_messages(row.telegram_id, ids=ids):
+        if not m:
+            continue
+        media = m.media
+        out.append({
+            "id": m.id,
+            "date": m.date.isoformat() if m.date else None,
+            "media": type(media).__name__ if media else None,
+            "webpage_has_photo": bool(getattr(getattr(media, "webpage", None), "photo", None)),
+            "doc_mime": getattr(getattr(media, "document", None), "mime_type", None),
+            "has_thumbs": bool(getattr(getattr(media, "document", None), "thumbs", None)),
+            "grouped_id": getattr(m, "grouped_id", None),
+            "text": (m.message or "")[:120],
+            "buttons": bool(m.reply_markup),
+            "noforwards": bool(getattr(m, "noforwards", False)),
+        })
+    return out
