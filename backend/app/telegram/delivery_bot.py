@@ -507,8 +507,17 @@ async def show_help(update, context):
         f"2️⃣ Every new user starts with {settings.default_free_executions} free credits 🎟\n"
         f"3️⃣ Invite friends and earn +{settings.referral_reward_credits} credits each 🎁\n"
         "4️⃣ Upgrade to 👑 Premium for unlimited links, paid via UPI.\n\n"
-        "After paying, send your UTR number. Your plan activates as soon as an admin approves it ✅",
+        "After paying, send your UTR number. Your plan activates as soon as an admin approves it ✅\n\n"
+        "Having a problem? Tap <b>Contact Support</b> below and message us.",
         reply_markup=main_menu(),
+    )
+    sup = settings.support_bot_username.lstrip("@")
+    await _reply(
+        update.effective_message,
+        "💬 <b>Need help?</b> We reply as soon as possible.",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton(sc("💬 Contact Support"), url=f"https://t.me/{sup}")]]
+        ),
     )
 
 
