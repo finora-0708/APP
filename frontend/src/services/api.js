@@ -59,5 +59,7 @@ export const addForceJoin = (body) =>
   api.post("/automation/force-join", body).then((r) => r.data);
 export const deleteForceJoin = (id) =>
   api.delete(`/automation/force-join/${id}`).then((r) => r.data);
+export const forceJoinMakeAdmin = () =>
+  api.post("/automation/force-join/make-admin").then((r) => r.data);
 export const getLinks = () =>
   api.get("/automation/links").then((r) => r.data);
