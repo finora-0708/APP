@@ -413,3 +413,28 @@ async def list_links(limit: int = 100, db: AsyncSession = Depends(get_db)):
             }
         )
     return {"count": len(out), "links": out}
+
+
+@router.post("/repair-images")
+async def repair_images(apply: bool = False):
+    """Check every finished post's Final image against the source. apply=false only lists changes."""
+    import asyncio
+
+    from app.automation import repair
+
+    if repair.state["running"]:
+        raise HTTPException(409, "Repair is already running")
+    asyncio.create_task(repair.run_repair(apply))
+    return {"status": "started", "apply": apply}
+
+
+@router.get("/repair-status")
+async def repair_status():
+    from app.automation import repair
+
+    s = dict(repair.state)
+    s["summary"] = {}
+    for i in s["items"]:
+        s["summary"][i["action"]] = s["summary"].get(i["action"], 0) + 1
+    s["items"] = [i for i in s["items"] if i["action"] != "ok"]
+    return s
