@@ -278,6 +278,18 @@ class AutomationPipeline:
             logger.warning("cover_storage_failed", error=str(exc))
         return None
 
+    def build_final_caption(self, caption: str, url: str, new_link: str, n_files: int) -> str:
+        body = self.clean_caption(caption, None)
+        body = body.replace(url, "").strip()
+        sup = get_settings().support_bot_username.lstrip("@")
+        tail = (
+            f'Download {n_files} File{"s" if n_files != 1 else ""} [ <a href="{new_link}">Click \u2714\ufe0f</a> ]'
+            f'\n\n\u26a1\ufe0f Powered By: <a href="https://t.me/{sup}">@{sup}</a>'
+        )
+        if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
+            body = body[:699].rstrip() + "\u2026"
+        return self._fit_caption(html.escape(body), tail)
+
     @staticmethod
     def _fit_caption(body: str, link_line: str, limit: int = 1000) -> str:
         """Telegram caps captions at 1024 chars; always keep the new link."""
@@ -457,25 +469,13 @@ class AutomationPipeline:
 
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
-            if not images:
-                one = await self._cover_from_storage(client, storage_channel_id, storage_ids, job_dir)
-                images = [one] if one else []
+            # Only the post's OWN image is used. Never a video screenshot / thumbnail.
             image_path = images[0] if images else None
             logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
             if not image_path:
                 progress.add_error(f"post #{message.id}: no image found, posted link only ({getattr(self, '_cover_error', None)})")
             new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
-            body = self.clean_caption(caption, None)
-            body = body.replace(url, "").strip()
-            sup = get_settings().support_bot_username.lstrip("@")
-            n_files = len(storage_ids)
-            tail = (
-                f'Download {n_files} File{"s" if n_files != 1 else ""} [ <a href="{new_link}">Click \u2714\ufe0f</a> ]'
-                f'\n\n\u26a1\ufe0f Powered By: <a href="https://t.me/{sup}">@{sup}</a>'
-            )
-            if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
-                body = body[:699].rstrip() + "\u2026"
-            final_caption = self._fit_caption(html.escape(body), tail)
+            final_caption = self.build_final_caption(caption, url, new_link, len(storage_ids))
             if images:
                 # image(s) + new link in ONE post (an album keeps its caption)
                 await client.send_file(
