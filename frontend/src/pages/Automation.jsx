@@ -59,6 +59,7 @@ export default function Automation() {
   const [configured, setConfigured] = useState(null);
   const [dialogs, setDialogs] = useState([]);
   const [source, setSource] = useState("");
+  const [extraSources, setExtraSources] = useState([]);
   const [processing, setProcessing] = useState("");
   const [storage, setStorage] = useState("");
   const [finalCh, setFinalCh] = useState("");
@@ -123,6 +124,7 @@ export default function Automation() {
       .then((c) => {
         setConfigured(c);
         if (c.source?.telegram_id) setSource(String(c.source.telegram_id));
+        setExtraSources((c.sources || []).slice(1).map((x) => String(x.telegram_id)));
         if (c.processing?.telegram_id)
           setProcessing(String(c.processing.telegram_id));
         if (c.storage?.telegram_id) setStorage(String(c.storage.telegram_id));
@@ -162,6 +164,9 @@ export default function Automation() {
     try {
       await saveChannels({
         source_channel_id: Number(source),
+        extra_sources: extraSources
+          .filter((x) => x)
+          .map((x) => ({ id: Number(x), title: findMeta(x)?.title, username: findMeta(x)?.username })),
         processing_channel_id: Number(processing),
         storage_channel_id: Number(storage),
         final_channel_id: Number(finalCh),
@@ -242,6 +247,33 @@ export default function Automation() {
           dialogs={dialogs}
           loading={loadingDialogs}
         />
+        {extraSources.map((v, i) => (
+          <div key={i} className="flex items-end gap-2">
+            <div className="flex-1">
+              <ChannelSelect
+                label={`1.${i + 2} Another source channel`}
+                value={v}
+                onChange={(val) =>
+                  setExtraSources(extraSources.map((x, j) => (j === i ? val : x)))
+                }
+                dialogs={dialogs}
+                loading={loadingDialogs}
+              />
+            </div>
+            <button
+              onClick={() => setExtraSources(extraSources.filter((_, j) => j !== i))}
+              className="rounded-lg bg-red-700 hover:bg-red-600 px-3 py-2 text-sm"
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <button
+          onClick={() => setExtraSources([...extraSources, ""])}
+          className="rounded-lg bg-slate-700 hover:bg-slate-600 px-3 py-2 text-sm"
+        >
+          + Add another source channel
+        </button>
         <ChannelSelect
           label="2. Processing channel"
           value={processing}
@@ -277,8 +309,10 @@ export default function Automation() {
           <p className="text-slate-400 text-xs uppercase mb-2">Saved</p>
           <p>
             Source:{" "}
-            {configured.source
-              ? `${configured.source.title || ""} (${configured.source.telegram_id})`
+            {configured.sources?.length
+              ? configured.sources
+                  .map((x) => `${x.title || ""} (${x.telegram_id})`)
+                  .join(", ")
               : "—"}
           </p>
           <p>

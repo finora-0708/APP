@@ -34,7 +34,14 @@ class RunBatchBody(BaseModel):
     limit: int = 20
 
 
+class ExtraSource(BaseModel):
+    id: int
+    title: str | None = None
+    username: str | None = None
+
+
 class ChannelSelectBody(BaseModel):
+    extra_sources: List[ExtraSource] = []  # more source channels besides source_channel_id
     source_channel_id: int = Field(..., description="Telegram channel/group id for source")
     processing_channel_id: int = Field(..., description="Processing channel id")
     storage_channel_id: int = Field(..., description="Storage channel id (downloaded videos)")
@@ -116,14 +123,19 @@ async def get_configured_channels(db: AsyncSession = Depends(get_db)):
     """Currently saved Source / Processing / Final channels."""
     result = await db.execute(select(TelegramChannel))
     rows = list(result.scalars().all())
-    out: Dict[str, Any] = {"source": None, "processing": None, "storage": None, "final": None}
-    for c in rows:
-        out[c.channel_type] = {
+    out: Dict[str, Any] = {"source": None, "sources": [], "processing": None, "storage": None, "final": None}
+    for c in sorted(rows, key=lambda r: r.id):
+        item = {
             "telegram_id": c.telegram_id,
             "title": c.title,
             "username": c.username,
             "is_active": c.is_active,
         }
+        if c.channel_type == "source":
+            out["sources"].append(item)
+            out["source"] = out["source"] or item
+        else:
+            out[c.channel_type] = item
     return out
 
 
@@ -180,6 +192,22 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
         ("final", body.final_channel_id, body.final_title, body.final_username),
     ]
 
+    # all source channels: the main one plus the extra ones
+    wanted = [(body.source_channel_id, body.source_title, body.source_username)] + [
+        (x.id, x.title, x.username) for x in body.extra_sources if x.id != body.source_channel_id
+    ]
+    old = (await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source"))).scalars().all()
+    by_tid = {c.telegram_id: c for c in old}
+    for tid, title, username in wanted:
+        row = by_tid.pop(tid, None)
+        if row is None:
+            row = TelegramChannel(channel_type="source", telegram_id=tid)
+            db.add(row)
+        row.title, row.username, row.is_active = title, username, True
+    for gone in by_tid.values():
+        await db.delete(gone)
+    mapping = [m for m in mapping if m[0] != "source"]
+
     for channel_type, tid, title, username in mapping:
         result = await db.execute(
             select(TelegramChannel).where(TelegramChannel.channel_type == channel_type)
@@ -197,6 +225,7 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
     return {
         "ok": True,
         "source": body.source_channel_id,
+        "sources": [w[0] for w in wanted],
         "processing": body.processing_channel_id,
         "storage": body.storage_channel_id,
         "final": body.final_channel_id,
@@ -419,8 +448,8 @@ async def list_links(limit: int = 100, db: AsyncSession = Depends(get_db)):
 async def debug_post(message_id: int, db: AsyncSession = Depends(get_db)):
     """What does a source post (and its neighbours) look like? Used to find why no image is found."""
     row = (
-        await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source"))
-    ).scalar_one_or_none()
+        await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source").order_by(TelegramChannel.id))
+    ).scalars().first()
     if not row:
         raise HTTPException(400, "Source channel not selected")
     client = await _cm().ensure_connected(db)
