@@ -517,6 +517,10 @@ class AutomationPipeline:
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
             # Only the post's OWN image is used. Never a video screenshot / thumbnail.
+            # A channel can have its own custom image instead (set on the website).
+            custom = await self._custom_image(source_channel_id, job_dir)
+            if custom:
+                images = [custom]
             image_path = images[0] if images else None
             logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
             if not image_path:
@@ -549,6 +553,27 @@ class AutomationPipeline:
             return post
         finally:
             handler.cleanup_job(post.id)
+
+    async def _custom_image(self, source_channel_id: int, job_dir: Path) -> Optional[str]:
+        """The image uploaded on the website for this source channel (written to a temp file)."""
+        from app.core.database import AsyncSessionLocal
+        from app.models.channel import TelegramChannel
+
+        async with AsyncSessionLocal() as s:
+            row = (
+                await s.execute(
+                    select(TelegramChannel).where(
+                        TelegramChannel.channel_type == "source",
+                        TelegramChannel.telegram_id == source_channel_id,
+                    )
+                )
+            ).scalars().first()
+            data, ext = (row.custom_image, row.custom_image_ext) if row else (None, None)
+        if not data:
+            return None
+        path = job_dir / f"custom_channel_image.{ext or 'jpg'}"
+        path.write_bytes(data)
+        return str(path)
 
     def _detect_media_type(self, message: Message) -> str:
         if not message.media:
@@ -644,6 +669,16 @@ class AutomationPipeline:
 
         try:
             messages: List[Message] = []
+            from app.models.channel import TelegramChannel
+
+            start_date = (
+                await session.execute(
+                    select(TelegramChannel.start_date).where(
+                        TelegramChannel.channel_type == "source",
+                        TelegramChannel.telegram_id == source_channel_id,
+                    )
+                )
+            ).scalars().first()
             if only_new:
                 max_done = (
                     await session.execute(
@@ -665,14 +700,20 @@ class AutomationPipeline:
                 if retry_ids:
                     got = await client.get_messages(source_channel_id, ids=list(retry_ids))
                     messages.extend(m for m in got if m)
-                async for m in client.iter_messages(source_channel_id, reverse=True, min_id=max_done, limit=None):
+                # posts that are already done (even from before this channel was removed and
+                # added again) are never touched again; start_date skips everything older
+                async for m in client.iter_messages(
+                    source_channel_id, reverse=True, min_id=max_done, limit=None, offset_date=start_date
+                ):
                     messages.append(m)
                 # a failed post can be in both lists: process every post once
                 messages = list({m.id: m for m in messages}.values())
                 messages.sort(key=lambda m: m.id)
                 progress.update(posts_total=progress._state.get("posts_done", 0) + progress._state.get("posts_failed", 0) + len(messages))
             else:
-                async for m in client.iter_messages(source_channel_id, reverse=True, limit=limit):
+                async for m in client.iter_messages(
+                    source_channel_id, reverse=True, limit=limit, offset_date=start_date
+                ):
                     messages.append(m)
 
             for message in messages:

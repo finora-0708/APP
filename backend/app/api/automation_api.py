@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +40,7 @@ class ExtraSource(BaseModel):
     id: int
     title: str | None = None
     username: str | None = None
+    start_date: str | None = None  # YYYY-MM-DD: only posts from this day on
 
 
 class ChannelSelectBody(BaseModel):
@@ -47,6 +50,7 @@ class ChannelSelectBody(BaseModel):
     storage_channel_id: int = Field(..., description="Storage channel id (downloaded videos)")
     final_channel_id: int = Field(..., description="Final media channel id")
     source_title: str | None = None
+    source_start_date: str | None = None
     processing_title: str | None = None
     storage_title: str | None = None
     final_title: str | None = None
@@ -130,6 +134,8 @@ async def get_configured_channels(db: AsyncSession = Depends(get_db)):
             "title": c.title,
             "username": c.username,
             "is_active": c.is_active,
+            "start_date": c.start_date.date().isoformat() if c.start_date else None,
+            "has_image": bool(c.custom_image),
         }
         if c.channel_type == "source":
             out["sources"].append(item)
@@ -193,17 +199,23 @@ async def save_channels(body: ChannelSelectBody, db: AsyncSession = Depends(get_
     ]
 
     # all source channels: the main one plus the extra ones
-    wanted = [(body.source_channel_id, body.source_title, body.source_username)] + [
-        (x.id, x.title, x.username) for x in body.extra_sources if x.id != body.source_channel_id
+    wanted = [(body.source_channel_id, body.source_title, body.source_username, body.source_start_date)] + [
+        (x.id, x.title, x.username, x.start_date) for x in body.extra_sources if x.id != body.source_channel_id
     ]
     old = (await db.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source"))).scalars().all()
     by_tid = {c.telegram_id: c for c in old}
-    for tid, title, username in wanted:
+    for tid, title, username, sdate in wanted:
         row = by_tid.pop(tid, None)
         if row is None:
             row = TelegramChannel(channel_type="source", telegram_id=tid)
             db.add(row)
         row.title, row.username, row.is_active = title, username, True
+        try:
+            row.start_date = (
+                datetime.strptime(sdate, "%Y-%m-%d").replace(tzinfo=timezone.utc) if sdate else None
+            )
+        except ValueError:
+            raise HTTPException(400, f"Bad date '{sdate}', use YYYY-MM-DD")
     for gone in by_tid.values():
         await db.delete(gone)
     mapping = [m for m in mapping if m[0] != "source"]
@@ -495,3 +507,53 @@ async def repair_status():
         s["summary"][i["action"]] = s["summary"].get(i["action"], 0) + 1
     s["items"] = [i for i in s["items"] if i["action"] != "ok"]
     return s
+
+
+# ------------------------------------------------------------------ per-channel custom image
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+async def _source_row(db: AsyncSession, telegram_id: int) -> TelegramChannel:
+    row = (
+        await db.execute(
+            select(TelegramChannel).where(
+                TelegramChannel.channel_type == "source", TelegramChannel.telegram_id == telegram_id
+            )
+        )
+    ).scalars().first()
+    if not row:
+        raise HTTPException(404, "Save this source channel first")
+    return row
+
+
+@router.post("/source-image/{telegram_id}")
+async def upload_source_image(telegram_id: int, file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+    """Image that replaces the post image in the Final post of this source channel."""
+    row = await _source_row(db, telegram_id)
+    data = await file.read()
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(400, "Image must be under 5 MB")
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext not in ("jpg", "jpeg", "png", "webp"):
+        raise HTTPException(400, "Use a JPG, PNG or WEBP image")
+    row.custom_image, row.custom_image_ext = data, ext
+    return {"ok": True}
+
+
+@router.get("/source-image/{telegram_id}")
+async def get_source_image(telegram_id: int, db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import Response
+
+    row = await _source_row(db, telegram_id)
+    if not row.custom_image:
+        raise HTTPException(404, "No image")
+    mime = "image/png" if row.custom_image_ext == "png" else "image/webp" if row.custom_image_ext == "webp" else "image/jpeg"
+    return Response(row.custom_image, media_type=mime)
+
+
+@router.delete("/source-image/{telegram_id}")
+async def delete_source_image(telegram_id: int, db: AsyncSession = Depends(get_db)):
+    row = await _source_row(db, telegram_id)
+    row.custom_image = None
+    row.custom_image_ext = None
+    return {"ok": True}

@@ -56,6 +56,13 @@ async def run_repair(apply: bool) -> None:
                 for c in (await session.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))).scalars()  # noqa: E712
             }
             fin = chans.get("final")
+            custom_channels = {
+                c.telegram_id
+                for c in (
+                    await session.execute(select(TelegramChannel).where(TelegramChannel.channel_type == "source"))
+                ).scalars()
+                if c.custom_image
+            }
             client = await TelegramClientManager().ensure_connected(session)
             pipe = AutomationPipeline()
             bot_name = await pipe._delivery_bot_username()
@@ -89,6 +96,10 @@ async def run_repair(apply: bool) -> None:
                 state["done"] += 1
                 item = {"post": post.message_id, "action": "ok", "note": ""}
                 try:
+                    if post.channel_id in custom_channels:
+                        item.update(action="ok", note="channel uses a custom image")
+                        state["items"].append(item)
+                        continue
                     fmsgs = next((finals[l.collection_id] for l in plinks if l.collection_id in finals), None)
                     if not fmsgs:
                         item.update(action="skip", note="final post not found")

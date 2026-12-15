@@ -91,6 +91,11 @@ async def ensure_columns() -> None:
     wanted = {
         "media_records": [("bot_file_id", "TEXT"), ("bot_file_type", "VARCHAR(20)")],
         "generated_links": [("storage_channel_id", "BIGINT")],
+        "telegram_channels": [
+            ("start_date", "DATETIME"),
+            ("custom_image", "BLOB"),
+            ("custom_image_ext", "VARCHAR(10)"),
+        ],
     }
     async with engine.begin() as conn:
         if engine.dialect.name != "sqlite":

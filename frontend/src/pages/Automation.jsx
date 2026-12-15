@@ -13,6 +13,9 @@ import {
   addForceJoin,
   deleteForceJoin,
   forceJoinMakeAdmin,
+  uploadSourceImage,
+  deleteSourceImage,
+  sourceImageUrl,
 } from "../services/api";
 
 const STAGES = {
@@ -55,11 +58,64 @@ function ChannelSelect({ label, value, onChange, dialogs, loading }) {
   );
 }
 
+function SourceExtras({ id, configured, dates, setDates, reload, setMsg }) {
+  if (!id) return null;
+  const saved = (configured?.sources || []).find((x) => String(x.telegram_id) === String(id));
+  const onFile = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      await uploadSourceImage(id, f);
+      setMsg("Custom image saved for this channel");
+      reload();
+    } catch (err) {
+      setMsg(err.response?.data?.detail || err.message);
+    }
+    e.target.value = "";
+  };
+  return (
+    <div className="rounded-lg border border-slate-800 p-3 text-sm space-y-2">
+      <label className="block">
+        <span className="text-slate-400">Start from date (empty = from the first post)</span>
+        <input
+          type="date"
+          value={dates[id] || ""}
+          onChange={(e) => setDates({ ...dates, [id]: e.target.value })}
+          className="ml-2 rounded bg-slate-950 border border-slate-700 px-2 py-1"
+        />
+      </label>
+      {saved ? (
+        <div className="flex items-center gap-3">
+          <span className="text-slate-400">Custom image for new links:</span>
+          {saved.has_image && (
+            <>
+              <img src={sourceImageUrl(id)} alt="" className="h-12 rounded" />
+              <button
+                className="text-red-400"
+                onClick={async () => {
+                  await deleteSourceImage(id);
+                  reload();
+                }}
+              >
+                Remove
+              </button>
+            </>
+          )}
+          <input type="file" accept="image/*" onChange={onFile} />
+        </div>
+      ) : (
+        <p className="text-slate-500">Save the channels first, then you can upload a custom image.</p>
+      )}
+    </div>
+  );
+}
+
 export default function Automation() {
   const [configured, setConfigured] = useState(null);
   const [dialogs, setDialogs] = useState([]);
   const [source, setSource] = useState("");
   const [extraSources, setExtraSources] = useState([]);
+  const [dates, setDates] = useState({});
   const [processing, setProcessing] = useState("");
   const [storage, setStorage] = useState("");
   const [finalCh, setFinalCh] = useState("");
@@ -125,6 +181,9 @@ export default function Automation() {
         setConfigured(c);
         if (c.source?.telegram_id) setSource(String(c.source.telegram_id));
         setExtraSources((c.sources || []).slice(1).map((x) => String(x.telegram_id)));
+        setDates(
+          Object.fromEntries((c.sources || []).map((x) => [String(x.telegram_id), x.start_date || ""]))
+        );
         if (c.processing?.telegram_id)
           setProcessing(String(c.processing.telegram_id));
         if (c.storage?.telegram_id) setStorage(String(c.storage.telegram_id));
@@ -164,9 +223,15 @@ export default function Automation() {
     try {
       await saveChannels({
         source_channel_id: Number(source),
+        source_start_date: dates[source] || null,
         extra_sources: extraSources
           .filter((x) => x)
-          .map((x) => ({ id: Number(x), title: findMeta(x)?.title, username: findMeta(x)?.username })),
+          .map((x) => ({
+            id: Number(x),
+            title: findMeta(x)?.title,
+            username: findMeta(x)?.username,
+            start_date: dates[x] || null,
+          })),
         processing_channel_id: Number(processing),
         storage_channel_id: Number(storage),
         final_channel_id: Number(finalCh),
@@ -247,9 +312,10 @@ export default function Automation() {
           dialogs={dialogs}
           loading={loadingDialogs}
         />
+        <SourceExtras id={source} configured={configured} dates={dates} setDates={setDates} reload={loadConfigured} setMsg={setMsg} />
         {extraSources.map((v, i) => (
           <div key={i} className="flex items-end gap-2">
-            <div className="flex-1">
+            <div className="flex-1 space-y-2">
               <ChannelSelect
                 label={`1.${i + 2} Another source channel`}
                 value={v}
@@ -259,6 +325,7 @@ export default function Automation() {
                 dialogs={dialogs}
                 loading={loadingDialogs}
               />
+              <SourceExtras id={v} configured={configured} dates={dates} setDates={setDates} reload={loadConfigured} setMsg={setMsg} />
             </div>
             <button
               onClick={() => setExtraSources(extraSources.filter((_, j) => j !== i))}
