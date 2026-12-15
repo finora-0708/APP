@@ -55,7 +55,7 @@ async def run_repair(apply: bool) -> None:
                 c.channel_type: c.telegram_id
                 for c in (await session.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))).scalars()  # noqa: E712
             }
-            src, fin = chans.get("source"), chans.get("final")
+            fin = chans.get("final")
             client = await TelegramClientManager().ensure_connected(session)
             pipe = AutomationPipeline()
             bot_name = await pipe._delivery_bot_username()
@@ -70,20 +70,26 @@ async def run_repair(apply: bool) -> None:
                 for cid in _collection_ids(m):
                     finals[cid] = groups[m.grouped_id] if getattr(m, "grouped_id", None) else [m]
 
-            rows = (
+            pairs = (
                 await session.execute(
                     select(SourcePost, GeneratedLink)
                     .join(GeneratedLink, GeneratedLink.source_post_id == SourcePost.id)
                     .where(SourcePost.status == "completed", GeneratedLink.status == "active")
-                    .order_by(SourcePost.message_id)
+                    .order_by(SourcePost.channel_id, SourcePost.message_id, GeneratedLink.id)
                 )
             ).all()
+            by_post: Dict[int, Any] = {}
+            for post, link in pairs:
+                by_post.setdefault(post.id, (post, []))[1].append(link)
+            rows = list(by_post.values())
             state["total"] = len(rows)
-            for post, link in rows:
+            for post, plinks in rows:
+                link = plinks[0]
+                src = post.channel_id
                 state["done"] += 1
                 item = {"post": post.message_id, "action": "ok", "note": ""}
                 try:
-                    fmsgs = finals.get(link.collection_id)
+                    fmsgs = next((finals[l.collection_id] for l in plinks if l.collection_id in finals), None)
                     if not fmsgs:
                         item.update(action="skip", note="final post not found")
                         state["items"].append(item)
@@ -99,8 +105,9 @@ async def run_repair(apply: bool) -> None:
                             images = [one] if one else []
                         fphotos = [m for m in fmsgs if isinstance(m.media, MessageMediaPhoto)]
                         caption = pipe.build_final_caption(
-                            post.original_caption or "", post.extracted_url or "",
-                            f"https://t.me/{bot_name}?start={link.collection_id}", link.file_count or 1,
+                            post.original_caption or "",
+                            [u for u in (post.extracted_url or "").split("\n") if u],
+                            [(f"https://t.me/{bot_name}?start={l.collection_id}", l.file_count or 1) for l in plinks],
                         )
                         # decide
                         if not images:

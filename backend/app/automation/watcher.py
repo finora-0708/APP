@@ -48,10 +48,15 @@ async def flag_enabled() -> bool:
         return True if row is None else row.value == "1"  # default ON
 
 
-async def _channels() -> Dict[str, int]:
+async def _channels() -> Dict[str, Any]:
+    """Single channels by type; "sources" is the list of ALL source channels."""
     async with AsyncSessionLocal() as s:
-        rows = (await s.execute(select(TelegramChannel).where(TelegramChannel.is_active == True))).scalars().all()  # noqa: E712
-    return {c.channel_type: c.telegram_id for c in rows}
+        rows = (
+            await s.execute(select(TelegramChannel).where(TelegramChannel.is_active == True).order_by(TelegramChannel.id))  # noqa: E712
+        ).scalars().all()
+    out: Dict[str, Any] = {c.channel_type: c.telegram_id for c in rows if c.channel_type != "source"}
+    out["sources"] = [c.telegram_id for c in rows if c.channel_type == "source"]
+    return out
 
 
 async def _loop() -> None:
@@ -60,17 +65,21 @@ async def _loop() -> None:
     while state["enabled"]:
         try:
             ch = await _channels()
-            if not all(k in ch for k in ("source", "processing", "storage", "final")):
+            if not ch["sources"] or not all(k in ch for k in ("processing", "storage", "final")):
                 state.update(phase="error", last_error="Select and save all 4 channels first")
                 await asyncio.sleep(POLL_SECONDS)
                 continue
             state.update(phase="working", last_error=None)
-            async with AsyncSessionLocal() as session:
-                res = await pipeline.run_batch(
-                    session, ch["source"], ch["processing"], ch["storage"], ch["final"],
-                    limit=None, only_new=True, make_admin=first, reset=first,
-                )
-                await session.commit()
+            res = {"processed": 0, "success": 0, "failed": 0}
+            for n, src in enumerate(ch["sources"]):
+                async with AsyncSessionLocal() as session:
+                    one = await pipeline.run_batch(
+                        session, src, ch["processing"], ch["storage"], ch["final"],
+                        limit=None, only_new=True, make_admin=first and n == 0, reset=first and n == 0,
+                    )
+                    await session.commit()
+                for k in res:
+                    res[k] += one[k]
             first = False
             state["processed_total"] += res["processed"]
             state["failed_total"] += res["failed"]

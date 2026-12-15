@@ -82,47 +82,57 @@ class AutomationPipeline:
     # ------------------------------------------------------------------
     # Link extraction
     # ------------------------------------------------------------------
-    def extract_url_from_message(self, message: Message) -> Optional[str]:
-        """Extract the primary clickable URL from a source message."""
-        # 1. Inline / reply markup buttons
+    def extract_urls_from_message(self, message: Message) -> List[str]:
+        """All clickable links of a post, in reading order, without duplicates.
+
+        Looks at the caption text (plain, hidden/markdown and entity links) and at the
+        inline buttons (e.g. a "Click" button). When some links are bot deep links
+        (?start=...), only those are returned, so promo links are not processed.
+        """
+        found: List[str] = []
+
+        def add(u: Optional[str]) -> None:
+            if u:
+                u = u.strip().rstrip(").,]")
+                if u and u not in found:
+                    found.append(u)
+
+        text = message.message or message.raw_text or ""
+        # hidden links and typed links, ordered by position in the text
+        spots: List[Tuple[int, str]] = []
+        for ent in message.entities or []:
+            off = getattr(ent, "offset", 0)
+            url = getattr(ent, "url", None)
+            if url:
+                spots.append((off, url))
+            elif ent.__class__.__name__ == "MessageEntityUrl":
+                try:
+                    spots.append((off, text[ent.offset : ent.offset + ent.length]))
+                except Exception:  # noqa: BLE001
+                    pass
+        for m in MARKDOWN_LINK_RE.finditer(text):
+            spots.append((m.start(), m.group(2)))
+        for m in URL_RE.finditer(text):
+            spots.append((m.start(), m.group(0)))
+        for _, u in sorted(spots, key=lambda x: x[0]):
+            add(u)
+        # buttons under the post
         if message.reply_markup:
             try:
                 for row in message.reply_markup.rows:
                     for btn in row.buttons:
-                        url = getattr(btn, "url", None)
-                        if url:
-                            return url
-            except Exception:
+                        add(getattr(btn, "url", None))
+            except Exception:  # noqa: BLE001
                 pass
 
-        text = message.message or message.raw_text or ""
-        if not text:
-            return None
+        deep = [u for u in found if re.search(r"[?&]start=", u)]
+        if deep:
+            return deep
+        return found[:1]
 
-        # 2. Markdown links [text](url)
-        md = MARKDOWN_LINK_RE.search(text)
-        if md:
-            return md.group(2)
-
-        # 3. Entities (MessageEntityTextUrl / MessageEntityUrl)
-        if message.entities:
-            for ent in message.entities:
-                url = getattr(ent, "url", None)
-                if url:
-                    return url
-                # MessageEntityUrl – extract from text by offset/length
-                if ent.__class__.__name__ == "MessageEntityUrl":
-                    try:
-                        return text[ent.offset : ent.offset + ent.length]
-                    except Exception:
-                        pass
-
-        # 4. Plain regex fallback
-        match = URL_RE.search(text)
-        if match:
-            return match.group(0).rstrip(").,]")
-
-        return None
+    def extract_url_from_message(self, message: Message) -> Optional[str]:
+        urls = self.extract_urls_from_message(message)
+        return urls[0] if urls else None
 
     def clean_caption(self, caption: Optional[str], keep_url: Optional[str] = None) -> str:
         """Remove common promotional noise while keeping useful info + URL."""
@@ -278,14 +288,37 @@ class AutomationPipeline:
             logger.warning("cover_storage_failed", error=str(exc))
         return None
 
-    def build_final_caption(self, caption: str, url: str, new_link: str, n_files: int) -> str:
+    @staticmethod
+    def _strip_urls(body: str, urls) -> str:
+        """Remove the links from the text and tidy what is left (e.g. a lone '+' between two links)."""
+        lines = []
+        for ln in body.splitlines():
+            had = any(u in ln for u in urls)
+            for u in urls:
+                ln = ln.replace(u, "")
+            ln = re.sub(r"[ \t]{2,}", " ", ln).rstrip()
+            if had:  # a link was here: drop separators it leaves behind ("A + B", "Link:")
+                ln = re.sub(r"[\s+&,|/\-\u2013\u2022:]+$", "", ln)
+                if not re.sub(r"[\s+&,|/\-\u2013\u2022:]", "", ln):
+                    continue
+            lines.append(ln)
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+    def build_final_caption(self, caption: str, urls, new_links) -> str:
+        """new_links: list of (new_link, n_files). One 'Download ... Click' line per link."""
+        if isinstance(urls, str):
+            urls = [urls]
         body = self.clean_caption(caption, None)
-        body = body.replace(url, "").strip()
+        body = self._strip_urls(body, urls)
         sup = get_settings().support_bot_username.lstrip("@")
-        tail = (
-            f'Download {n_files} File{"s" if n_files != 1 else ""} [ <a href="{new_link}">Click \u2714\ufe0f</a> ]'
-            f'\n\n\u26a1\ufe0f Powered By: <a href="https://t.me/{sup}">@{sup}</a>'
-        )
+        nums = ["1\ufe0f\u20e3", "2\ufe0f\u20e3", "3\ufe0f\u20e3", "4\ufe0f\u20e3", "5\ufe0f\u20e3"]
+        lines = []
+        for i, (link, n) in enumerate(new_links):
+            pre = (nums[i] + " " if len(new_links) > 1 and i < len(nums) else "")
+            lines.append(
+                f'{pre}Download {n} File{"s" if n != 1 else ""} [ <a href="{link}">Click \u2714\ufe0f</a> ]'
+            )
+        tail = "\n".join(lines) + f'\n\n\u26a1\ufe0f Powered By: <a href="https://t.me/{sup}">@{sup}</a>'
         if len(body) > 700:  # trim before escaping so no HTML entity is cut in half
             body = body[:699].rstrip() + "\u2026"
         return self._fit_caption(html.escape(body), tail)
@@ -356,7 +389,8 @@ class AutomationPipeline:
             post._already_done = True
             return post
 
-        url = self.extract_url_from_message(message)
+        urls = self.extract_urls_from_message(message)
+        url = urls[0] if urls else None
         caption = message.message or message.raw_text or ""
 
         if post is None:
@@ -364,7 +398,7 @@ class AutomationPipeline:
                 channel_id=source_channel_id,
                 message_id=message.id,
                 original_caption=caption,
-                extracted_url=url,
+                extracted_url="\n".join(urls) or None,
                 cleaned_caption=self.clean_caption(caption, url),
                 media_type=self._detect_media_type(message),
                 media_count=1 if message.media else 0,
@@ -373,7 +407,7 @@ class AutomationPipeline:
             session.add(post)
             await session.commit()
 
-        if not url:
+        if not urls:
             post.status = "skipped"
             post.error_message = "No extractable URL"
             await session.commit()
@@ -399,7 +433,8 @@ class AutomationPipeline:
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
             if post.processing_channel_message_id is None:  # not again after a restart / retry
-                proc_caption = self._fit_caption(self.clean_caption(caption, None).replace(url, "").strip(), url)
+                proc_body = self.clean_caption(caption, None)
+                proc_caption = self._fit_caption(self._strip_urls(proc_body, urls), "\n".join(urls))
                 if images:
                     sent = await client.send_file(processing_channel_id, images if len(images) > 1 else images[0], caption=proc_caption)
                     sent = sent[0] if isinstance(sent, list) else sent
@@ -409,63 +444,75 @@ class AutomationPipeline:
                 post.status = "published_processing"
                 await session.commit()
 
-            # 3-5. Download from the old bot, upload to Storage, create the link.
-            #      Skipped when a previous (interrupted) run already stored this post.
-            link = (
-                await session.execute(
-                    select(GeneratedLink).where(
-                        GeneratedLink.source_post_id == post.id, GeneratedLink.status == "active"
-                    ).order_by(GeneratedLink.id.desc())
-                )
-            ).scalars().first()
-            if link is not None:
-                storage_ids = json.loads(link.final_channel_message_ids or "[]")
-            if link is None or not storage_ids:
-                link = None
-                # 3. Download videos through the old bot
-                files = await handler.resolve_bot_and_download(client, url, job_dir / "media")
-                if not files:
-                    raise ValueError("Old bot sent no media")
-                max_bytes = self.settings.max_media_size_mb * 1024 * 1024
-                for f in files:
-                    if f["file_size"] > max_bytes:
-                        raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
-                post.status = "downloaded"
-                post.media_count = len(files)
-                await session.commit()
-
-                # 4. Upload to Storage channel
-                storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
-                if not storage_ids:
-                    raise ValueError("Upload to storage channel produced no messages")
-                post.status = "uploaded"
-                await session.commit()
-
-                # 5. Collection link (storage message ids)
-                link = await self.create_collection_link(
-                    session, post, storage_ids, len(storage_ids), storage_channel_id
-                )
-                for rec_file, mid in zip(files, storage_ids):
-                    session.add(
-                        MediaRecord(
-                            source_post_id=post.id,
-                            generated_link_id=link.id,
-                            final_channel_id=storage_channel_id,
-                            final_message_id=mid,
-                            file_type=rec_file["file_type"],
-                            file_name=rec_file["file_name"],
-                            mime_type=rec_file.get("mime_type"),
-                            file_size=rec_file["file_size"],
-                            status="uploaded",
-                        )
-                    )
-
-            # 5b. Hand the stored videos to the delivery bot (account forwards them,
-            #     bot keeps their file_ids). The bot never writes to any channel.
+            # 3-5. For EACH link of the post: download from the old bot, upload to Storage,
+            #      create a collection link. A link already stored by an interrupted run is reused.
             bot_name = await self._delivery_bot_username()
-            progress.update(stage="handover_to_bot", file=None, current=0, total=0)
-            await session.commit()
-            await self._handover_to_bot(client, bot_name, storage_channel_id, storage_ids, link.id)
+            new_links: List[Tuple[str, int]] = []
+            last_link = None
+            for idx, one_url in enumerate(urls, start=1):
+                tag = f"link {idx}/{len(urls)}" if len(urls) > 1 else ""
+                link = (
+                    await session.execute(
+                        select(GeneratedLink).where(
+                            GeneratedLink.source_post_id == post.id,
+                            GeneratedLink.status == "active",
+                            GeneratedLink.original_source_link == one_url,
+                        ).order_by(GeneratedLink.id.desc())
+                    )
+                ).scalars().first()
+                if link is None and len(urls) == 1:  # older posts stored a different url string
+                    link = (
+                        await session.execute(
+                            select(GeneratedLink).where(
+                                GeneratedLink.source_post_id == post.id, GeneratedLink.status == "active"
+                            ).order_by(GeneratedLink.id.desc())
+                        )
+                    ).scalars().first()
+                storage_ids = json.loads(link.final_channel_message_ids or "[]") if link is not None else []
+                if link is None or not storage_ids:
+                    link = None
+                    progress.update(post=f"#{message.id} {tag}".strip())
+                    files = await handler.resolve_bot_and_download(client, one_url, job_dir / f"media{idx}")
+                    if not files:
+                        raise ValueError(f"Old bot sent no media {tag}".strip())
+                    max_bytes = self.settings.max_media_size_mb * 1024 * 1024
+                    for f in files:
+                        if f["file_size"] > max_bytes:
+                            raise ValueError(f"{f['file_name']} exceeds {self.settings.max_media_size_mb} MB")
+                    post.status = "downloaded"
+                    post.media_count = len(files)
+                    await session.commit()
+
+                    storage_ids = await handler.upload_files_to_channel(client, storage_channel_id, files)
+                    if not storage_ids:
+                        raise ValueError("Upload to storage channel produced no messages")
+                    post.status = "uploaded"
+                    await session.commit()
+
+                    link = await self.create_collection_link(
+                        session, post, storage_ids, len(storage_ids), storage_channel_id, source_link=one_url
+                    )
+                    for rec_file, mid in zip(files, storage_ids):
+                        session.add(
+                            MediaRecord(
+                                source_post_id=post.id,
+                                generated_link_id=link.id,
+                                final_channel_id=storage_channel_id,
+                                final_message_id=mid,
+                                file_type=rec_file["file_type"],
+                                file_name=rec_file["file_name"],
+                                mime_type=rec_file.get("mime_type"),
+                                file_size=rec_file["file_size"],
+                                status="uploaded",
+                            )
+                        )
+                # hand the stored videos to the delivery bot (account forwards them,
+                # bot keeps their file_ids). The bot never writes to any channel.
+                progress.update(stage="handover_to_bot", file=None, current=0, total=0)
+                await session.commit()
+                await self._handover_to_bot(client, bot_name, storage_channel_id, storage_ids, link.id)
+                new_links.append((f"https://t.me/{bot_name}?start={link.collection_id}", len(storage_ids)))
+                last_link = link
 
             # 6. Final channel: image + NEW link
             progress.update(stage="publishing_final")
@@ -474,8 +521,7 @@ class AutomationPipeline:
             logger.info("final_cover", message_id=message.id, has_image=bool(image_path))
             if not image_path:
                 progress.add_error(f"post #{message.id}: no image found, posted link only ({getattr(self, '_cover_error', None)})")
-            new_link = f"https://t.me/{bot_name}?start={link.collection_id}"
-            final_caption = self.build_final_caption(caption, url, new_link, len(storage_ids))
+            final_caption = self.build_final_caption(caption, urls, new_links)
             if images:
                 # image(s) + new link in ONE post (an album keeps its caption)
                 await client.send_file(
@@ -489,7 +535,7 @@ class AutomationPipeline:
             post.completed_at = datetime.now(timezone.utc)
             await session.commit()
             progress.update(posts_done=progress._state.get("posts_done", 0) + 1, stage="post_done")
-            logger.info("source_post_done", message_id=message.id, link=link.collection_id)
+            logger.info("source_post_done", message_id=message.id, links=len(new_links))
             return post
 
         except Exception as exc:  # noqa: BLE001
@@ -520,6 +566,7 @@ class AutomationPipeline:
         final_message_ids: List[int],
         file_count: int,
         storage_channel_id: Optional[int] = None,
+        source_link: Optional[str] = None,
     ) -> GeneratedLink:
         """Create a unique deep-link mapping for the delivery bot."""
         collection_id = generate_collection_id()
@@ -536,7 +583,7 @@ class AutomationPipeline:
         link = GeneratedLink(
             collection_id=collection_id,
             source_post_id=source_post.id,
-            original_source_link=source_post.extracted_url,
+            original_source_link=source_link or source_post.extracted_url,
             storage_channel_id=storage_channel_id,
             final_channel_message_ids=json.dumps(final_message_ids),
             file_count=file_count,
@@ -633,7 +680,7 @@ class AutomationPipeline:
                     break
                 while self._paused:
                     await asyncio.sleep(1)
-                if not message.media and not (message.message or message.raw_text):
+                if not message.media and not (message.message or message.raw_text) and not message.reply_markup:
                     continue
 
                 post = await self.process_source_message(
