@@ -76,3 +76,13 @@ export const botApi = {
   getUsers: (q = "") => api.get("/bot-admin/users", { params: { q } }).then((r) => r.data),
   updateUser: (id, b) => api.put(`/bot-admin/users/${id}`, b).then((r) => r.data),
 };
+
+export const uploadSourceImage = (id, file) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  return api.post(`/automation/source-image/${id}`, fd).then((r) => r.data);
+};
+export const deleteSourceImage = (id) =>
+  api.delete(`/automation/source-image/${id}`).then((r) => r.data);
+export const sourceImageUrl = (id) =>
+  `${api.defaults.baseURL || ""}/automation/source-image/${id}?t=${Date.now()}`;
