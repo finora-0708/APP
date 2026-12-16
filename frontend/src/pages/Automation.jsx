@@ -16,6 +16,10 @@ import {
   uploadSourceImage,
   deleteSourceImage,
   sourceImageUrl,
+  getSkipImages,
+  addSkipImage,
+  deleteSkipImage,
+  skipImageThumb,
 } from "../services/api";
 
 const STAGES = {
@@ -54,6 +58,64 @@ function ChannelSelect({ label, value, onChange, dialogs, loading }) {
           </option>
         ))}
       </select>
+    </div>
+  );
+}
+
+function SkipImages({ setMsg }) {
+  const [items, setItems] = useState([]);
+  const [name, setName] = useState("");
+  const load = () => getSkipImages().then(setItems).catch(() => {});
+  useEffect(() => {
+    load();
+  }, []);
+  const onFile = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      await addSkipImage(f, name);
+      setName("");
+      setMsg("Skip image added");
+      load();
+    } catch (err) {
+      setMsg(err.response?.data?.detail || err.message);
+    }
+    e.target.value = "";
+  };
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+      <h3 className="font-semibold">Skip images</h3>
+      <p className="text-sm text-slate-400">
+        A source post that shows one of these images (also resized or re-compressed) is skipped: no
+        download and no links are made for it.
+      </p>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Name (optional)"
+          className="rounded bg-slate-950 border border-slate-700 px-2 py-1"
+        />
+        <input type="file" accept="image/*" onChange={onFile} />
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {items.map((i) => (
+          <div key={i.id} className="text-xs text-center space-y-1">
+            <img src={skipImageThumb(i.id)} alt="" className="h-20 rounded" />
+            <div className="text-slate-300">{i.name || `#${i.id}`}</div>
+            <button
+              className="text-red-400"
+              onClick={async () => {
+                await deleteSkipImage(i.id);
+                load();
+              }}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        {!items.length && <span className="text-sm text-slate-500">No skip images yet.</span>}
+      </div>
     </div>
   );
 }
@@ -362,6 +424,8 @@ export default function Automation() {
           dialogs={dialogs}
           loading={loadingDialogs}
         />
+
+        <SkipImages setMsg={setMsg} />
 
         <button
           onClick={onSave}

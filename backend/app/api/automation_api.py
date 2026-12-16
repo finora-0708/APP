@@ -557,3 +557,54 @@ async def delete_source_image(telegram_id: int, db: AsyncSession = Depends(get_d
     row.custom_image = None
     row.custom_image_ext = None
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ skip images
+@router.get("/skip-images")
+async def list_skip_images(db: AsyncSession = Depends(get_db)):
+    from app.models.skip_image import SkipImage
+
+    rows = (await db.execute(select(SkipImage).order_by(SkipImage.id))).scalars().all()
+    return [{"id": r.id, "name": r.name} for r in rows]
+
+
+@router.post("/skip-images")
+async def add_skip_image(name: str = "", file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+    """Posts whose image looks like this one are skipped: no links are made for them."""
+    from app.models.skip_image import SkipImage
+    from app.services import image_match
+
+    data = await file.read()
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(400, "Image must be under 5 MB")
+    try:
+        h = image_match.hash_bytes(data)
+        thumb = image_match.thumb_bytes(data)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "This file is not a readable image")
+    row = SkipImage(name=(name or file.filename or "").strip()[:120] or None, phash=f"{h:016x}", thumb=thumb)
+    db.add(row)
+    await db.flush()
+    return {"id": row.id, "name": row.name}
+
+
+@router.get("/skip-images/{image_id}/thumb")
+async def skip_image_thumb(image_id: int, db: AsyncSession = Depends(get_db)):
+    from fastapi.responses import Response
+
+    from app.models.skip_image import SkipImage
+
+    row = await db.get(SkipImage, image_id)
+    if not row or not row.thumb:
+        raise HTTPException(404, "No image")
+    return Response(row.thumb, media_type="image/jpeg")
+
+
+@router.delete("/skip-images/{image_id}")
+async def delete_skip_image(image_id: int, db: AsyncSession = Depends(get_db)):
+    from app.models.skip_image import SkipImage
+
+    row = await db.get(SkipImage, image_id)
+    if row:
+        await db.delete(row)
+    return {"ok": True}

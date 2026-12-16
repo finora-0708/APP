@@ -86,3 +86,12 @@ export const deleteSourceImage = (id) =>
   api.delete(`/automation/source-image/${id}`).then((r) => r.data);
 export const sourceImageUrl = (id) =>
   `${api.defaults.baseURL || ""}/automation/source-image/${id}?t=${Date.now()}`;
+
+export const getSkipImages = () => api.get("/automation/skip-images").then((r) => r.data);
+export const addSkipImage = (file, name) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  return api.post("/automation/skip-images", fd, { params: { name } }).then((r) => r.data);
+};
+export const deleteSkipImage = (id) => api.delete(`/automation/skip-images/${id}`).then((r) => r.data);
+export const skipImageThumb = (id) => `${api.defaults.baseURL || ""}/automation/skip-images/${id}/thumb`;

@@ -447,6 +447,18 @@ class AutomationPipeline:
                 images = [one] if one else []
             image_path = images[0] if images else None
 
+            # A post showing one of the "skip" images (uploaded on the website) gets no links at all
+            from app.services.image_match import match_skip_image
+
+            hit = await match_skip_image(images)
+            if hit:
+                post.status = "skipped"
+                post.error_message = f"Skipped: shows skip image {hit[1]}"
+                await session.commit()
+                progress.add_error(f"post #{message.id}: skipped (skip image {hit[1]})")
+                logger.info("post_skipped_by_image", message_id=message.id, skip_image=hit[0])
+                return post
+
             # 2. Processing channel: image + detected old link
             progress.update(stage="publishing_processing")
             if post.processing_channel_message_id is None:  # not again after a restart / retry
