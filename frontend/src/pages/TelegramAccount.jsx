@@ -30,7 +30,7 @@ export default function TelegramAccount() {
       setMsg(r.message || "OTP sent");
       setStep("otp");
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
@@ -46,7 +46,7 @@ export default function TelegramAccount() {
         refresh();
       }
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
@@ -57,7 +57,7 @@ export default function TelegramAccount() {
       setStep("idle");
       refresh();
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 

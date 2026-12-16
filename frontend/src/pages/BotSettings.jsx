@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { botApi } from "../services/api";
+import { botApi, errText } from "../services/api";
 
 const inp = "w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white";
 const btn = "rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-2 text-sm text-white disabled:opacity-50";
 const card = "rounded-xl border border-slate-800 bg-slate-900/60 p-4";
-const err = (e) => e?.response?.data?.detail || "Something went wrong";
+const err = errText;
 
 function Settings() {
   const [data, setData] = useState(null);

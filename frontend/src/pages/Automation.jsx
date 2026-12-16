@@ -20,6 +20,7 @@ import {
   addSkipImage,
   deleteSkipImage,
   skipImageThumb,
+  errText,
 } from "../services/api";
 
 const STAGES = {
@@ -65,22 +66,27 @@ function ChannelSelect({ label, value, onChange, dialogs, loading }) {
 function SkipImages({ setMsg }) {
   const [items, setItems] = useState([]);
   const [name, setName] = useState("");
-  const load = () => getSkipImages().then(setItems).catch(() => {});
+  const load = () => getSkipImages().then((r) => setItems(Array.isArray(r) ? r : [])).catch(() => {});
   useEffect(() => {
     load();
   }, []);
   const onFile = async (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    try {
-      await addSkipImage(f, name);
-      setName("");
-      setMsg("Skip image added");
-      load();
-    } catch (err) {
-      setMsg(err.response?.data?.detail || err.message);
-    }
+    const files = Array.from(e.target.files || []);
     e.target.value = "";
+    if (!files.length) return;
+    let ok = 0;
+    const failed = [];
+    for (const f of files) {
+      try {
+        await addSkipImage(f, files.length === 1 ? name : "");
+        ok += 1;
+      } catch (err) {
+        failed.push(`${f.name}: ${errText(err)}`);
+      }
+    }
+    setName("");
+    setMsg(`${ok} skip image(s) added` + (failed.length ? `. Failed: ${failed.join(" | ")}` : ""));
+    load();
   };
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
@@ -96,7 +102,7 @@ function SkipImages({ setMsg }) {
           placeholder="Name (optional)"
           className="rounded bg-slate-950 border border-slate-700 px-2 py-1"
         />
-        <input type="file" accept="image/*" onChange={onFile} />
+        <input type="file" accept="image/*" multiple onChange={onFile} />
       </div>
       <div className="flex flex-wrap gap-3">
         {items.map((i) => (
@@ -131,7 +137,7 @@ function SourceExtras({ id, configured, dates, setDates, reload, setMsg }) {
       setMsg("Custom image saved for this channel");
       reload();
     } catch (err) {
-      setMsg(err.response?.data?.detail || err.message);
+      setMsg(errText(err));
     }
     e.target.value = "";
   };
@@ -216,7 +222,7 @@ export default function Automation() {
       else await watchStart();
       setMsg("");
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
@@ -225,14 +231,14 @@ export default function Automation() {
       const r = await makeBotAdmin();
       setMsg("Bot admin: " + Object.entries(r).map(([k, v]) => `${k}: ${v}`).join("\n"));
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
   const onCheckStorage = async () => {
     const r = await checkStorage().catch((e) => ({
       ok: false,
-      reason: e.response?.data?.detail || e.message,
+      reason: errText(e),
     }));
     setMsg(r.ok ? `OK: bot @${r.bot} is ${r.status} in Storage channel` : `PROBLEM: ${r.reason}`);
   };
@@ -265,7 +271,7 @@ export default function Automation() {
       setDialogs(r.dialogs || []);
       setMsg(`Loaded ${r.count} channels/groups from connected account`);
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     } finally {
       setLoadingDialogs(false);
     }
@@ -309,7 +315,7 @@ export default function Automation() {
       setMsg("Channels saved");
       loadConfigured();
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
@@ -332,7 +338,7 @@ export default function Automation() {
       );
       loadJoins();
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
   const makeJoinAdmin = async () => {
@@ -341,7 +347,7 @@ export default function Automation() {
       setMsg(Object.entries(r.results).map(([k, v]) => `${k}: ${v}`).join("\n") || "No channels to update");
       loadJoins();
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
   const removeJoin = async (id) => {
