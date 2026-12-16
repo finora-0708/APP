@@ -77,10 +77,22 @@ export const botApi = {
   updateUser: (id, b) => api.put(`/bot-admin/users/${id}`, b).then((r) => r.data),
 };
 
+// FormData must not be sent with the default JSON content type (the browser sets the multipart one)
+const MULTIPART = { "Content-Type": "multipart/form-data" };
+
+// FastAPI error details can be a list of objects: always turn them into text for the screen
+export const errText = (e) => {
+  const d = e?.response?.data?.detail;
+  if (!d) return e?.message || "Something went wrong";
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((x) => x?.msg || JSON.stringify(x)).join("; ");
+  return JSON.stringify(d);
+};
+
 export const uploadSourceImage = (id, file) => {
   const fd = new FormData();
   fd.append("file", file);
-  return api.post(`/automation/source-image/${id}`, fd).then((r) => r.data);
+  return api.post(`/automation/source-image/${id}`, fd, { headers: MULTIPART }).then((r) => r.data);
 };
 export const deleteSourceImage = (id) =>
   api.delete(`/automation/source-image/${id}`).then((r) => r.data);
@@ -91,7 +103,7 @@ export const getSkipImages = () => api.get("/automation/skip-images").then((r) =
 export const addSkipImage = (file, name) => {
   const fd = new FormData();
   fd.append("file", file);
-  return api.post("/automation/skip-images", fd, { params: { name } }).then((r) => r.data);
+  return api.post("/automation/skip-images", fd, { params: { name }, headers: MULTIPART }).then((r) => r.data);
 };
 export const deleteSkipImage = (id) => api.delete(`/automation/skip-images/${id}`).then((r) => r.data);
 export const skipImageThumb = (id) => `${api.defaults.baseURL || ""}/automation/skip-images/${id}/thumb`;

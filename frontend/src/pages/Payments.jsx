@@ -33,7 +33,7 @@ export default function Payments() {
       setMsg(`Payment ${id} ${action}d`);
       load();
     } catch (e) {
-      setMsg(e.response?.data?.detail || e.message);
+      setMsg(errText(e));
     }
   };
 
