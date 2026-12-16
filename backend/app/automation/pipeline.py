@@ -220,7 +220,15 @@ class AutomationPipeline:
         for name, kw in attempts:
             try:
                 target = kw.pop("target", message)
-                got = await client.download_media(target, **kw)
+                try:
+                    got = await client.download_media(target, **kw)
+                except Exception as first:  # noqa: BLE001
+                    if "file reference" not in str(first).lower() or target is not message:
+                        raise
+                    fresh = await client.get_messages(message.chat_id or message.peer_id, ids=message.id)
+                    if not fresh:
+                        raise
+                    got = await client.download_media(fresh, **kw)
                 if got:
                     return got
                 self._cover_error = f"{name}: nothing downloaded"
@@ -388,6 +396,15 @@ class AutomationPipeline:
         if post and post.status in ("completed", "skipped"):
             post._already_done = True
             return post
+
+        # The message was read when the batch started; by now its photo's file reference can
+        # have expired (FileReferenceExpired). Read it again so downloads use a fresh one.
+        try:
+            fresh = await client.get_messages(source_channel_id, ids=message.id)
+            if fresh:
+                message = fresh
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("message_refresh_failed", message_id=message.id, error=str(exc))
 
         urls = self.extract_urls_from_message(message)
         url = urls[0] if urls else None
